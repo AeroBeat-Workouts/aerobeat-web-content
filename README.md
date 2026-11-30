@@ -100,3 +100,9 @@ git diff --check
 ```
 
 Unit coverage includes package/chart/audio hashes, arbitrary external URLs, critical CORS failure, cosmetic fallback, direct and authored persistence loading, deleted-handle invalidation, modifier composition, stable lineage, future-only paused swaps, active-object preservation, unranked provenance, listener/generation/destroy safety, and multi-instance isolation. Chromium coverage loads real direct and persisted runtime content on secure localhost and genuine non-loopback Tailscale HTTP, requires `crypto.subtle` to be absent in the insecure row, proves native/fallback identity parity, verifies nonzero-offset and 4 MiB bounded assets, rejects package/chart/asset tampering with exact domain errors, and requires zero console warnings/errors.
+
+## License
+
+The code is [MIT](LICENSE), Copyright (c) 2026 Gambit Games LLC.
+
+AeroBeat, the AeroBeat logo and AeroBeat art are trademarks of Gambit Games LLC. The open-source license covers the code only and grants no right to use the AeroBeat name or branding; forks must use a different name.
