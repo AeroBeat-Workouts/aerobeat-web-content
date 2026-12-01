@@ -9,17 +9,21 @@ import {
 } from "@aerobeat/web-contracts";
 import { loadPackageAssets, normalizeAssetPath, parseAeroPackage, publicAssetSnapshots } from "./assets.js";
 import { composeRuntimeVariant, validateRuntimePackage } from "./package-content.js";
-import { cloneFrozenData, compareCodePoints, dataError, dataProperty, diagnosticString, isPlainDataRecord } from "./runtime-data.js";
+import { canonicalJson, cloneFrozenData, compareCodePoints, dataError, dataProperty, diagnosticString, isPlainDataRecord } from "./runtime-data.js";
 
 /** @typedef {ReturnType<typeof createAeroContentRuntime>} AeroContentRuntime */
 /** @typedef {Readonly<Record<string, unknown>>} DataRecord */
 /** @typedef {import("./package-content.js").RuntimeVariant} RuntimeVariant */
 /** @typedef {import("./assets.js").LoadedAsset} LoadedAsset */
+/** @typedef {{difficulty: string, packageId: string, packageHash: Readonly<Record<string, unknown>>, variants: readonly RuntimeVariant[], beatToTimelineMs: (beat:number)=>number, composed: Map<string, RuntimeVariant>}} SiblingChart */
+/** @typedef {{songId: string, activeDifficulty: string, startDifficulty: string, charts: Map<string, SiblingChart>}} SiblingSet */
 
 const internalRenderProjectionSymbol = Symbol.for("aerobeat.web-content.internal-render-projection");
 const internalTimingMapperSymbol = Symbol.for("aerobeat.web-content.internal-timing-mapper");
 const internalEffectivePaletteSymbol = Symbol.for("aerobeat.web-content.internal-effective-palette");
 const internalSpawnTimingSymbol = Symbol.for("aerobeat.web-content.internal-spawn-timing");
+/** Canonical difficulty order for sibling listings; unknown difficulties follow by code point. */
+const SIBLING_DIFFICULTY_ORDER = Object.freeze(["Easy", "Normal", "Hard", "Expert", "ExpertPlus"]);
 const BOXING_PUNCH_HANDS=/** @type {Readonly<Record<string,"left"|"right">>} */(Object.freeze({straight_left:"left",straight_right:"right",hook_left:"left",hook_right:"right",uppercut_left:"left",uppercut_right:"right"}));
 
 /** @type {Readonly<Record<string, unknown>>} */
@@ -33,6 +37,7 @@ export const aeroContentRuntimeCapabilities = Object.freeze({
   cosmeticFallback: true,
   variantComposition: true,
   pausedFutureSwap: true,
+  liveSiblingChartSwap: true,
   playlistAllowlistRequired: false
 });
 
@@ -81,6 +86,8 @@ export function createAeroContentRuntime(options = {}) {
   let contentLineage = null;
   let themeSnapshot = null;
   let backgroundSnapshot = fallbackBackground();
+  /** @type {SiblingSet | null} Same-song sibling difficulty charts held for live swaps. */
+  let siblingSet = null;
   let snapshot = makeSnapshot("idle", null);
 
   const serviceValue = {
@@ -172,9 +179,133 @@ export function createAeroContentRuntime(options = {}) {
       variantById = new Map(validated.variants.map((variant) => [variant.variantId, variant])); composedVariants.clear();
       if (resolved && resolved !== target) composedVariants.set(`${target.variantId}|${[...previousModifiers].sort().join(",")}`, resolved);
       selectedVariant = resolved;
+      siblingSet = null;
       setResolvedEvents(nextEvents, selectedVariant);
       publish();
       return selectedVariant;
+    },
+    /**
+     * Hold same-song sibling difficulty packages for live chart swaps. The loaded
+     * package must be one of them; all must share song identity and exact timing.
+     *
+     * @param {readonly unknown[]} inputs Package records or `{package, packageHash}` wrappers.
+     */
+    async loadSiblingPackages(inputs) {
+      assertReady();
+      const localGeneration = generation;
+      const previous = siblingSet;
+      try {
+        if (!Array.isArray(inputs) || inputs.length < 1 || inputs.length > 8) throw dataError("sibling_inputs_invalid", "Sibling packages must be an array of 1 to 8 packages");
+        const validatedList = [];
+        for (const input of inputs) {
+          const wrapper = isPlainDataRecord(input) && Object.hasOwn(input, "package") ? input : { package: input };
+          const validated = await validateRuntimePackage(dataProperty(wrapper, "package"), { declaredPackageHash: /** @type {string | Readonly<Record<string, unknown>> | null} */ (dataProperty(wrapper, "packageHash") ?? null), supportedRulesetIds: runtimeOptions.supportedRulesetIds, supportedRecipeIds: runtimeOptions.supportedRecipeIds });
+          checkGeneration(localGeneration);
+          validatedList.push(validated);
+        }
+        const loadedHash = String(dataProperty(/** @type {DataRecord} */ (packageHash), "value"));
+        if (!validatedList.some((entry) => entry.packageId === packageId && entry.packageHash.value === loadedHash)) throw dataError("sibling_loaded_package_missing", "Sibling packages must include the currently loaded package");
+        const loadedSource = /** @type {DataRecord} */ (loadedPackage.source);
+        const loadedSong = /** @type {DataRecord} */ (loadedPackage.song);
+        const loadedTiming = canonicalJson(loadedSong.timing);
+        /** @type {unknown} */
+        let declaredAudioHash;
+        /** @type {Map<string, SiblingChart>} */
+        const charts = new Map();
+        for (const entry of validatedList) {
+          const source = /** @type {DataRecord} */ (entry.source);
+          if (entry.package.songId !== loadedPackage.songId || source.provider !== loadedSource.provider || source.sourceId !== loadedSource.sourceId || source.sourceVersionHash !== loadedSource.sourceVersionHash) throw dataError("sibling_song_mismatch", "Sibling packages must share the loaded song and source identity");
+          // durationSec is not compared: bsgen derives it per chart (real siblings differ by a second or two).
+          if (canonicalJson(entry.song.timing) !== loadedTiming) throw dataError("sibling_timing_mismatch", "Sibling packages must share identical song timing");
+          const audioHash = isPlainDataRecord(entry.song.audio) ? entry.song.audio.contentHash : undefined;
+          if (audioHash !== undefined) {
+            if (declaredAudioHash !== undefined && audioHash !== declaredAudioHash) throw dataError("sibling_song_mismatch", "Sibling packages must declare the same song audio");
+            declaredAudioHash = audioHash;
+          }
+          const difficulty = String(source.difficulty);
+          if (charts.has(difficulty)) throw dataError("sibling_difficulty_duplicate", `Sibling difficulty ${difficulty} is declared more than once`);
+          charts.set(difficulty, { difficulty, packageId: entry.packageId, packageHash: entry.packageHash, variants: entry.variants, beatToTimelineMs: entry.beatToTimelineMs, composed: new Map() });
+        }
+        const startDifficulty = String(loadedSource.difficulty);
+        // Re-holding the same song keeps a live-swapped difficulty current.
+        const activeDifficulty = previous && previous.songId === loadedPackage.songId && charts.has(previous.activeDifficulty) ? previous.activeDifficulty : startDifficulty;
+        siblingSet = { songId: String(loadedPackage.songId), activeDifficulty, startDifficulty, charts };
+        publish();
+        return snapshot.siblingCharts;
+      } catch (cause) {
+        // A newer load already cleared the held set; otherwise drop it so no stale set survives a refusal.
+        if (localGeneration === generation && siblingSet !== null) { siblingSet = null; if (!destroyed && loadedPackage) publish(); }
+        throw cause;
+      }
+    },
+    /**
+     * Resolve one held sibling difficulty for the selected mode/ruleset (and its
+     * requested runtime modifiers) on the shared song timeline.
+     *
+     * @param {string} difficulty
+     */
+    async getSiblingChartEvents(difficulty) {
+      assertReady();
+      const localGeneration = generation;
+      const sibling = requireSibling(difficulty);
+      const variant = await siblingVariantFor(sibling, localGeneration);
+      return Object.freeze({ difficulty: sibling.difficulty, packageId: sibling.packageId, variant: publicVariant(variant), resolvedEvents: timelineFor(variant, sibling.beatToTimelineMs) });
+    },
+    /**
+     * Live difficulty swap at `switchAtMs`: events before it are retained exactly;
+     * events at/after it come from the sibling chart. The song's starting package
+     * keeps its assets, timing mapper and spawn timing (one spawn distance per song).
+     *
+     * @param {string} difficulty
+     * @param {{switchAtMs: number, spawnLeadMs?: number}} options
+     */
+    async swapSiblingChart(difficulty, options) {
+      assertReady();
+      if (playbackState !== "running" && playbackState !== "paused") throw dataError("sibling_swap_not_playing", "Live sibling swaps require running or paused gameplay");
+      if (!isPlainDataRecord(options)) throw dataError("sibling_swap_invalid", "Sibling swap options must be a plain record");
+      const switchAtMs = dataProperty(options, "switchAtMs");
+      if (typeof switchAtMs !== "number" || !Number.isFinite(switchAtMs) || switchAtMs < 0) throw dataError("sibling_swap_invalid", "switchAtMs must be a finite non-negative number");
+      const requestedLead = dataProperty(options, "spawnLeadMs");
+      if (requestedLead !== undefined && (typeof requestedLead !== "number" || !Number.isFinite(requestedLead) || requestedLead <= 0)) throw dataError("sibling_swap_invalid", "spawnLeadMs must be a finite positive number");
+      const leadMs = requestedLead === undefined ? Number(spawnTiming?.reactionTimeMs) : requestedLead;
+      if (!Number.isFinite(leadMs) || leadMs <= 0) throw dataError("sibling_swap_invalid", "Spawn lead time is unavailable");
+      const held = siblingSet;
+      const sibling = requireSibling(difficulty);
+      const assertSwappable = () => {
+        if (switchAtMs < playbackPositionMs + leadMs) throw dataError("sibling_swap_inside_lead_window", "Switch time is inside the spawn lead window; already-visible targets cannot change");
+        if (held && sibling.difficulty === held.activeDifficulty) throw dataError("sibling_swap_same_chart", "The requested difficulty is already active");
+      };
+      assertSwappable();
+      const localGeneration = generation;
+      const variant = await siblingVariantFor(sibling, localGeneration);
+      if (siblingSet !== held || !held) throw dataError("operation_aborted", "Sibling charts changed during swap resolution");
+      if (playbackState !== "running" && playbackState !== "paused") throw dataError("sibling_swap_not_playing", "Live sibling swaps require running or paused gameplay");
+      assertSwappable();
+      const retained = resolvedEvents.filter((event) => Number(event.centerTimestampMs) < switchAtMs);
+      const replacedIds = new Set(resolvedEvents.filter((event) => Number(event.centerTimestampMs) >= switchAtMs).map((event) => String(event.eventId)));
+      for (const eventId of [...judgedEventIds, ...activeEventIds]) if (replacedIds.has(eventId)) throw dataError("sibling_swap_events_in_flight", "A judged or active event lies at or after the switch time");
+      const retainedIds = new Set(retained.map((event) => String(event.eventId)));
+      const future = timelineFor(variant, sibling.beatToTimelineMs).filter((event) => Number(event.centerTimestampMs) >= switchAtMs);
+      const takenIds = new Set([...retainedIds, ...future.map((event) => String(event.eventId))]);
+      const incoming = future.map((event) => {
+        const eventId = String(event.eventId);
+        if (!retainedIds.has(eventId)) return event;
+        // Boxing event IDs are recipe/source hashes and repeat across difficulties;
+        // envelope and authored beat IDs must stay in agreement for gameplay.
+        let renamed = `${eventId}~${variant.chartId}`;
+        for (let suffix = 2; takenIds.has(renamed); suffix += 1) renamed = `${eventId}~${variant.chartId}~${suffix}`;
+        takenIds.add(renamed);
+        const beat = isPlainDataRecord(event.authoredBeat) ? event.authoredBeat : null;
+        const authoredBeat = beat && typeof beat.eventId === "string" ? Object.freeze({ ...beat, eventId: renamed }) : event.authoredBeat;
+        return Object.freeze({ ...event, eventId: renamed, authoredBeat });
+      });
+      resolvedEvents = Object.freeze([...retained, ...incoming].sort((left, right) => Number(left.centerTimestampMs) - Number(right.centerTimestampMs) || compareCodePoints(String(left.eventId), String(right.eventId))));
+      selectedVariant = variant;
+      // A live sibling swap never changes mode, so the selected mode is a safe fallback.
+      renderEvents = projectRenderEvents(resolvedEvents, (event) => modeForEvent(event, variant) ?? variant.mode, requireEffectivePalette());
+      held.activeDifficulty = sibling.difficulty;
+      publish();
+      return publicVariant(variant);
     },
     async reload() {
       assertOpen();
@@ -209,11 +340,13 @@ export function createAeroContentRuntime(options = {}) {
         const replacement = future.filter((event) => Number(event.centerTimestampMs) >= playbackPositionMs && !preservedIds.has(String(event.eventId)) && eventTargetKeys(event).every((key) => !preservedTargets.has(key)));
         resolvedEvents = Object.freeze([...preserved, ...replacement].sort((left, right) => Number(left.centerTimestampMs) - Number(right.centerTimestampMs) || compareCodePoints(String(left.eventId), String(right.eventId))));
         selectedVariant = target;
+        resetActiveSiblingDifficulty();
         renderEvents = projectRenderEvents(resolvedEvents, (event) => modeForEvent(event, target), requireEffectivePalette());
         publish();
         return target;
       }
       selectedVariant = target;
+      resetActiveSiblingDifficulty();
       setResolvedEvents(timelineFor(target, requireTimingMapper()), target);
       publish();
       return target;
@@ -245,6 +378,7 @@ export function createAeroContentRuntime(options = {}) {
       const replacement = future.filter((event) => Number(event.centerTimestampMs) >= playbackPositionMs && !preservedIds.has(String(event.eventId)) && eventTargetKeys(event).every((key) => !preservedTargets.has(key)));
       resolvedEvents = Object.freeze([...preserved, ...replacement].sort((left, right) => Number(left.centerTimestampMs) - Number(right.centerTimestampMs) || compareCodePoints(String(left.eventId), String(right.eventId))));
       selectedVariant = target;
+      resetActiveSiblingDifficulty();
       renderEvents = projectRenderEvents(resolvedEvents, (event) => modeForEvent(event, target), requireEffectivePalette());
       publish();
       return target;
@@ -356,7 +490,35 @@ export function createAeroContentRuntime(options = {}) {
     composedVariants.set(key, composed);
     return composed;
   }
-  function clearLoaded() { assets = []; variantById.clear(); composedVariants.clear(); selectedVariant = null; resolvedEvents = Object.freeze([]); renderEvents = Object.freeze([]); loadedPackage = null; loadedBeatToTimelineMs = null; effectiveNotePalette = null; spawnTiming = null; packageId = null; packageHash = null; contentLineage = null; themeSnapshot = null; backgroundSnapshot = fallbackBackground(); playbackState = "idle"; playbackPositionMs = 0; judgedEventIds.clear(); activeEventIds.clear(); }
+  /** @param {unknown} difficulty */
+  function requireSibling(difficulty) {
+    if (!siblingSet) throw dataError("sibling_charts_unavailable", "No sibling difficulty charts are held");
+    const sibling = typeof difficulty === "string" ? siblingSet.charts.get(difficulty) : undefined;
+    if (!sibling) throw dataError("sibling_difficulty_unknown", "Sibling difficulty is not held");
+    return sibling;
+  }
+  /** @param {SiblingChart} sibling @param {number} expectedGeneration */
+  async function siblingVariantFor(sibling, expectedGeneration) {
+    const current = selectedVariant;
+    const base = current ? sibling.variants.find((variant) => variant.mode === current.mode && variant.rulesetId === current.rulesetId) : undefined;
+    if (!current || !base) throw dataError("sibling_variant_unavailable", "Sibling difficulty has no chart for the selected mode and ruleset");
+    if (current.provenance.kind !== "runtime_composite") return base;
+    const requested = Array.isArray(current.provenance.requestedModifierIds) ? /** @type {readonly string[]} */ (current.provenance.requestedModifierIds) : [];
+    const key = `${base.variantId}|${[...requested].sort().join(",")}`;
+    const cached = sibling.composed.get(key); if (cached) return cached;
+    const composed = await composeRuntimeVariant(base, requested, sibling.packageId);
+    checkGeneration(expectedGeneration);
+    sibling.composed.set(key, composed);
+    return composed;
+  }
+  function resetActiveSiblingDifficulty() { if (siblingSet) siblingSet.activeDifficulty = siblingSet.startDifficulty; }
+  function publicSiblingCharts() {
+    if (!siblingSet) return null;
+    const rank = (/** @type {string} */ value) => { const index = SIBLING_DIFFICULTY_ORDER.indexOf(value); return index < 0 ? SIBLING_DIFFICULTY_ORDER.length : index; };
+    const charts = [...siblingSet.charts.values()].sort((left, right) => rank(left.difficulty) - rank(right.difficulty) || compareCodePoints(left.difficulty, right.difficulty));
+    return Object.freeze({ songId: siblingSet.songId, activeDifficulty: siblingSet.activeDifficulty, charts: Object.freeze(charts.map((chart) => Object.freeze({ difficulty: chart.difficulty, packageId: chart.packageId, packageHash: chart.packageHash, variants: Object.freeze(chart.variants.map(publicVariant)) }))) });
+  }
+  function clearLoaded() { siblingSet = null; assets = []; variantById.clear(); composedVariants.clear(); selectedVariant = null; resolvedEvents = Object.freeze([]); renderEvents = Object.freeze([]); loadedPackage = null; loadedBeatToTimelineMs = null; effectiveNotePalette = null; spawnTiming = null; packageId = null; packageHash = null; contentLineage = null; themeSnapshot = null; backgroundSnapshot = fallbackBackground(); playbackState = "idle"; playbackPositionMs = 0; judgedEventIds.clear(); activeEventIds.clear(); }
   /** @param {readonly DataRecord[]} events @param {RuntimeVariant | null} variant */
   function setResolvedEvents(events, variant) { resolvedEvents = events; renderEvents = variant ? projectRenderEvents(events, (event) => modeForEvent(event, variant), requireEffectivePalette()) : Object.freeze([]); }
   /** @param {DataRecord} event @param {RuntimeVariant} current @returns {"flow"|"boxing"|null} */
@@ -366,6 +528,10 @@ export function createAeroContentRuntime(options = {}) {
     const authored = variantById.get(variantId);
     if (authored) return authored.mode;
     for (const composed of composedVariants.values()) if (composed.variantId === variantId) return composed.mode;
+    if (siblingSet) for (const sibling of siblingSet.charts.values()) {
+      for (const variant of sibling.variants) if (variant.variantId === variantId) return variant.mode;
+      for (const composed of sibling.composed.values()) if (composed.variantId === variantId) return composed.mode;
+    }
     return null;
   }
   function requireTimingMapper() { if (!loadedBeatToTimelineMs) throw dataError("song_timing_invalid", "Validated song timing is unavailable"); return loadedBeatToTimelineMs; }
@@ -386,6 +552,7 @@ export function createAeroContentRuntime(options = {}) {
       schema: "aerobeat/content_runtime_snapshot", version: 1, serviceId: serviceIds.contentLibrary, state, generation,
       source: sourceSnapshot, lineage: contentLineage, packageId, packageHash, song: loadedPackage?.song ?? null,
       variants: Object.freeze([...variantById.values()].map(publicVariant)), selectedVariant: selectedVariant ? publicVariant(selectedVariant) : null,
+      siblingCharts: publicSiblingCharts(),
       resolvedEvents, playback: Object.freeze({ state: playbackState, positionMs: playbackPositionMs, judgedEventIds: Object.freeze([...judgedEventIds]), activeEventIds: Object.freeze([...activeEventIds]) }),
       assets: publicAssetSnapshots(assets), theme: themeSnapshot, background: backgroundSnapshot,
       capabilities: aeroContentRuntimeCapabilities, error

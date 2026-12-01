@@ -47,6 +47,7 @@ Per-instance runtime operations:
 - `selectVariant(variantId, { modifierIds })`
 - `setPlaybackState(state)`
 - `swapFutureVariant(variantId, { modifierIds })`
+- `loadSiblingPackages(packages)` / `getSiblingChartEvents(difficulty)` / `swapSiblingChart(difficulty, { switchAtMs, spawnLeadMs })`
 - `readAsset(path)`
 - `getSnapshot()` / `subscribe(listener)`
 - `getCapabilities()` / `destroy()`
@@ -80,6 +81,18 @@ Supported modifiers are `no_squats`, `no_weaves`, `any_punch`, `cross_body`, `no
 Resolved event envelopes own authoritative timeline milliseconds. Every event includes `centerTimestampMs` derived from authored `start` through the contract-owned snapshotted mapper over the exact anchor, strictly ordered tempo segments, and strictly ordered `{startBeat,durationMs}` stops; a stop contributes when `startBeat <= beat`. Authored intervals such as Flow obstacles, arcs, and bursts additionally expose immutable optional `intervalEndTimestampMs`, derived from authored `end` through that same mapper; instantaneous events omit interval keys and retain their existing exact envelope shape. Package validation rejects either derived timestamp when it is non-finite or exceeds the inclusive 24-hour runtime bound, so public snapshots cannot degrade overflow to JSON `null`. Authored beats and package/chart bytes and hashes are never rewritten.
 
 A future-target swap is accepted only while paused. Events before the paused position and events identified as judged or active retain their exact frozen object identity, including interval end timing. Only non-overlapping future targets are replaced; content runtime never rewrites gameplay score or judgement history. Selection and future swapping are rejected while running. Playback publication is exact and idempotent: `setPlaybackState()` publishes only when bounded state, position, judged-event IDs, or active-event IDs truthfully change; equivalent ID sets are order/duplicate independent.
+
+## Sibling difficulty charts (live swap)
+
+One song is imported as one package per difficulty (Easy, Normal, Hard, Expert, ExpertPlus). Siblings can be held next to the loaded package so a player can change difficulty mid-song.
+
+- `loadSiblingPackages(packages)` validates 1–8 packages (plain records or `{ package, packageHash }`) and holds them by `source.difficulty`. The loaded package must be one of them. All must share `songId`, source provider/`sourceId`/`sourceVersionHash`, the exact `song.timing` (tempo and offset), and any declared audio hash. `durationSec` may differ: bsgen derives it per chart. The snapshot then exposes `siblingCharts: { songId, activeDifficulty, charts: [{ difficulty, packageId, packageHash, variants }] }`, ordered Easy → ExpertPlus, then other difficulties by code point. It is `null` when nothing is held. Every new load, reload and `replaceBoxingPackage` clears it, and so does any refused sibling load.
+- `getSiblingChartEvents(difficulty)` returns `{ difficulty, packageId, variant, resolvedEvents }` for the sibling chart with the selected mode and ruleset, including the same requested runtime modifiers.
+- `swapSiblingChart(difficulty, { switchAtMs, spawnLeadMs? })` swaps charts while gameplay is running or paused. Events before `switchAtMs` stay the exact same frozen objects; events at or after it come only from the sibling chart. Incoming event IDs that collide with a kept ID (Boxing IDs repeat across difficulties) become `<eventId>~<chartId>`, in both the envelope and its authored beat.
+
+The song keeps the starting package's identity, assets, timing mapper and spawn timing after a swap, so one note speed and one spawn distance apply for the whole song. For that reason a swap must be at least one spawn lead ahead of playback (`spawnLeadMs`, defaulting to the starting package's `reactionTimeMs`) so no visible target changes.
+
+Refusal codes: `sibling_inputs_invalid`, `sibling_loaded_package_missing`, `sibling_song_mismatch`, `sibling_timing_mismatch`, `sibling_difficulty_duplicate`, `sibling_charts_unavailable`, `sibling_difficulty_unknown`, `sibling_variant_unavailable`, `sibling_swap_not_playing`, `sibling_swap_invalid`, `sibling_swap_inside_lead_window`, `sibling_swap_same_chart`, `sibling_swap_events_in_flight` (a judged or active event lies at or after the switch time).
 
 ## Persistence Boundary
 
