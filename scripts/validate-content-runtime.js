@@ -20,7 +20,6 @@ import { parseAeroPackage } from "../src/assets.js";
 import { cloneFrozenData } from "../src/runtime-data.js";
 
 const BOXING_PUNCH_CASES=Object.freeze([Object.freeze({type:"straight_left",hand:"left"}),Object.freeze({type:"straight_right",hand:"right"}),Object.freeze({type:"hook_left",hand:"left"}),Object.freeze({type:"hook_right",hand:"right"}),Object.freeze({type:"uppercut_left",hand:"left"}),Object.freeze({type:"uppercut_right",hand:"right"})]);
-const BOXING_FIXED_TYPES=Object.freeze(["squat","guard","weave_left","weave_right"]);
 // z7nw — new imports expose exactly one Boxing variant: the sole collider ruleset.
 const BOXING_COLLIDER_RULESET_ID="boxing_collider_v1";
 const LEGACY_BOXING_VARIANTS=Object.freeze([["row_family_balanced_height_v1","boxing_semantic_track_v1"],["row_family_balanced_height_v1","boxing_spatial_grid_v1"],["cut_family_source_height_v1","boxing_semantic_track_v1"],["cut_family_source_height_v1","boxing_spatial_grid_v1"]].map((entry)=>Object.freeze(entry)));
@@ -234,17 +233,15 @@ await verifyProfileRejections(profilePackage);
 
 const runtime = createAeroContentRuntime({ onListenerError() { throw new Error("listener error callback should be isolated too"); } });
 const timingMapperSymbol = Symbol.for("aerobeat.web-content.internal-timing-mapper");
-const effectivePaletteSymbol = Symbol.for("aerobeat.web-content.internal-effective-palette");
+const removedEffectivePaletteSymbol = Symbol.for("aerobeat.web-content.internal-effective-palette");
 const spawnTimingSymbol = Symbol.for("aerobeat.web-content.internal-spawn-timing");
 const timingMapperDescriptor = Object.getOwnPropertyDescriptor(runtime, timingMapperSymbol);
-const effectivePaletteDescriptor = Object.getOwnPropertyDescriptor(runtime, effectivePaletteSymbol);
 const spawnTimingDescriptor = Object.getOwnPropertyDescriptor(runtime, spawnTimingSymbol);
 assert.deepEqual({ enumerable: timingMapperDescriptor?.enumerable, writable: timingMapperDescriptor?.writable, configurable: timingMapperDescriptor?.configurable }, { enumerable: false, writable: false, configurable: false });
-assert.deepEqual({ enumerable: effectivePaletteDescriptor?.enumerable, writable: effectivePaletteDescriptor?.writable, configurable: effectivePaletteDescriptor?.configurable }, { enumerable: false, writable: false, configurable: false });
+assert.equal(Object.hasOwn(runtime, removedEffectivePaletteSymbol), false, "note colours come from the theme: the per-song effective-palette accessor is gone");
 assert.deepEqual({ enumerable: spawnTimingDescriptor?.enumerable, writable: spawnTimingDescriptor?.writable, configurable: spawnTimingDescriptor?.configurable }, { enumerable: false, writable: false, configurable: false });
 assert.equal(runtime[spawnTimingSymbol](runtime.getSnapshot().generation), null, "private spawn timing is unavailable before readiness");
 assert.equal(runtime[timingMapperSymbol](runtime.getSnapshot().generation), null, "private timing mapper is unavailable before readiness");
-assert.equal(runtime[effectivePaletteSymbol](runtime.getSnapshot().generation), null, "private effective palette is unavailable before readiness");
 let listenerCalls = 0;
 runtime.subscribe(() => { listenerCalls += 1; throw new Error("expected isolated listener failure"); });
 await runtime.loadPackage({ package: basePackage, packageHash: `sha256:${packageHash}`, assets: [{ path: "song.ogg", bytes: audioBytes }] });
@@ -286,11 +283,6 @@ const readyTimingMapper = runtime[timingMapperSymbol](snapshot.generation);
 assert.equal(typeof readyTimingMapper, "function", "green-after path: the ready generation exposes its already-validated private mapper");
 assert.equal(runtime[timingMapperSymbol](snapshot.generation), readyTimingMapper, "the current ready generation retains exact mapper identity");
 assert.equal(runtime[timingMapperSymbol](snapshot.generation - 1), null, "a mismatched generation cannot obtain the mapper");
-const readyEffectivePalette = runtime[effectivePaletteSymbol](snapshot.generation);
-assert.deepEqual({ left:readyEffectivePalette?.left, right:readyEffectivePalette?.right }, { left: "#2693FF", right: "#39C96B" }, "the ready generation exposes the validated effective left/right colors");
-assert.equal(Object.isFrozen(readyEffectivePalette), true, "the private effective palette is immutable");
-assert.equal(runtime[effectivePaletteSymbol](snapshot.generation), readyEffectivePalette, "the current ready generation retains exact palette identity");
-assert.equal(runtime[effectivePaletteSymbol](snapshot.generation - 1), null, "a mismatched generation cannot obtain the palette");
 const readySpawnTiming=runtime[spawnTimingSymbol](snapshot.generation);
 assert.deepEqual(Object.fromEntries(Object.entries(readySpawnTiming)),spawnTiming,"the ready generation exposes exact immutable spawn timing");
 assert.equal(Object.isFrozen(readySpawnTiming),true);
@@ -300,16 +292,15 @@ const firstResolvedEvent = snapshot.resolvedEvents[0];
 assert.equal(readyTimingMapper(firstResolvedEvent.authoredBeat.start), firstResolvedEvent.centerTimestampMs, "private mapper reproduces resolved event timing exactly");
 assert.equal(Object.keys(runtime).some((key) => key.includes("timing") || key.includes("mapper")), false, "the timing mapper seam is not a public string-keyed API");
 assert.equal(JSON.stringify(runtime).includes("internal-timing-mapper"), false, "the private mapper cannot serialize");
-assert.equal(Object.keys(runtime).some((key) => key.includes("palette")), false, "the effective palette seam is not a public string-keyed API");
-assert.equal(JSON.stringify(runtime).includes("internal-effective-palette"), false, "the private effective palette cannot serialize");
+assert.equal(Object.keys(runtime).some((key) => key.includes("palette")), false, "no palette seam is exposed as a public string-keyed API");
+assert.equal(Object.getOwnPropertySymbols(runtime).some((symbol) => String(symbol.description).includes("palette")), false, "no palette seam is exposed as a private symbol either");
 const projectionSymbol = Symbol.for("aerobeat.web-content.internal-render-projection");
 const projectionDescriptor = Object.getOwnPropertyDescriptor(runtime, projectionSymbol);
 assert.deepEqual({ enumerable: projectionDescriptor?.enumerable, writable: projectionDescriptor?.writable, configurable: projectionDescriptor?.configurable }, { enumerable: false, writable: false, configurable: false });
 assert.equal(Object.keys(runtime).some((key) => key.includes("render")), false, "the internal renderer seam is not a public string-keyed API");
 const defaultRenderEvents = runtime[projectionSymbol]();
-assert.equal(defaultRenderEvents.some((event) => Object.hasOwn(event, "appearanceColor")), true);
-assert.equal(defaultRenderEvents.find((event) => event.authoredBeat.type === "note")?.appearanceColor, "#2693FF");
-assert.equal(Object.hasOwn(runtime.getSnapshot().resolvedEvents.find((event) => event.authoredBeat.type === "note"), "appearanceColor"), false);
+assert.equal(defaultRenderEvents, runtime.getSnapshot().resolvedEvents, "render events are the resolved events unchanged");
+assertNoAppearanceColor(defaultRenderEvents, "default Flow render events");
 
 const palettePackage = withPalette(basePackage, "#FF0000", "#808080");
 const baseFlowIdentity = (await validateRuntimePackage(basePackage)).variants.find((variant) => variant.mode === "flow");
@@ -332,41 +323,32 @@ paletteFlow.beats = [
 rehashFlow(palettePackage);
 const paletteRuntime = createAeroContentRuntime();
 await paletteRuntime.loadPackage({ package: palettePackage, assets: [{ path: "song.ogg", bytes: audioBytes }] });
-const paletteGeneration = paletteRuntime.getSnapshot().generation;
-assert.deepEqual({ left:paletteRuntime[effectivePaletteSymbol](paletteGeneration)?.left, right:paletteRuntime[effectivePaletteSymbol](paletteGeneration)?.right }, { left: "#FF0000", right: "#808080" }, "the private palette seam exposes the exact validated song colors");
 const paletteRenderEvents = paletteRuntime[projectionSymbol]();
-assert.deepEqual(paletteRenderEvents.filter((event) => Object.hasOwn(event, "appearanceColor")).map((event) => event.appearanceColor), ["#FF0000", "#808080"]);
-const privateLeft = paletteRenderEvents.find((event) => event.appearanceColor === "#FF0000");
-const publicLeft = paletteRuntime.getSnapshot().resolvedEvents.find((event) => event.eventId === privateLeft?.eventId);
-assert.deepEqual(Object.keys(privateLeft).filter((key) => !Object.keys(publicLeft).includes(key)), ["appearanceColor"], "private eligible events add exactly one appearance field");
-const privateBomb = paletteRenderEvents.find((event) => event.authoredBeat.type === "bomb");
-const publicBomb = paletteRuntime.getSnapshot().resolvedEvents.find((event) => event.eventId === privateBomb?.eventId);
-assert.equal(privateBomb, publicBomb, "ineligible private events retain the exact public frozen event without added fields");
-assert.equal(paletteRenderEvents.filter((event) => ["bomb", "arc", "burst", "obstacle"].includes(event.authoredBeat.type)).every((event) => !Object.hasOwn(event, "appearanceColor")), true);
+assert.equal(paletteRenderEvents, paletteRuntime.getSnapshot().resolvedEvents, "a palette-bearing package still renders its resolved events unchanged");
+assert.equal(paletteRenderEvents.some((event) => event.authoredBeat.type === "note"), true);
+assertNoAppearanceColor(paletteRenderEvents, "palette-bearing Flow render events");
 const publicPaletteJson = JSON.stringify(paletteRuntime.getSnapshot());
 for (const privateToken of ["#FF0000", "#808080", palettePackage.notePalette.paletteHash, "aerobeat/authored_note_palette", "difficulty_custom_data", "v2_custom"]) assert.equal(publicPaletteJson.includes(privateToken), false, `public snapshot must not leak ${privateToken}`);
 const paletteFlowId = paletteRuntime.getSnapshot().selectedVariant.variantId;
 paletteRuntime.setPlaybackState({ state: "paused", positionMs: 1_250 });
-const preservedPaletteNote = paletteRuntime[projectionSymbol]().find((event) => event.centerTimestampMs < 1_250 && event.appearanceColor === "#FF0000");
+const preservedPaletteNote = paletteRuntime[projectionSymbol]().find((event) => event.centerTimestampMs < 1_250 && event.authoredBeat.type === "note");
 await paletteRuntime.swapFutureVariant(paletteFlowId, { modifierIds: ["no_obstacles"] });
 assert.equal(paletteRuntime[projectionSymbol]().some((event) => event.authoredBeat.type === "obstacle"), false);
-assert.equal(paletteRuntime[projectionSymbol]().find((event) => event.eventId === preservedPaletteNote?.eventId)?.appearanceColor, "#FF0000", "future swaps retain the generation-effective palette without public leakage");
+assert.equal(paletteRuntime[projectionSymbol]().find((event) => event.eventId === preservedPaletteNote?.eventId), preservedPaletteNote, "future swaps retain the exact past event object");
+assertNoAppearanceColor(paletteRuntime[projectionSymbol](), "future-swapped Flow render events");
 const paletteBoxingVariants = paletteRuntime.getSnapshot().variants.filter((variant) => variant.mode === "boxing");
 // z7nw — the new-shape package exposes exactly one Boxing variant: the sole collider.
 assert.deepEqual(paletteBoxingVariants.map((variant)=>[variant.recipeId,variant.rulesetId]),[[null,BOXING_COLLIDER_RULESET_ID]],"sole collider variant replaces the legacy four-chart Lanes/Grid matrix for new imports");
 await paletteRuntime.swapFutureVariant(paletteBoxingVariants[0].variantId);
 assert.equal(paletteRuntime[projectionSymbol]().find((event) => event.eventId === preservedPaletteNote?.eventId), undefined, "a Flow -> Boxing mode change drops the old-Flow beats (the beats reload for the new mode; equipment changing while beats stay the same is the bug this fixes)");
-for(const variant of paletteBoxingVariants){await paletteRuntime.selectVariant(variant.variantId);const events=paletteRuntime[projectionSymbol]().filter((event)=>event.variantId===variant.variantId);assert.deepEqual(events.filter((event)=>Object.hasOwn(event,"appearanceColor")).map((event)=>[event.authoredBeat.type,event.appearanceColor]),boxingColorExpectation("#FF0000","#808080"),`all six canonical punches use deterministic custom hand colors for ${variant.variantId}`);assert.deepEqual(events.filter((event)=>BOXING_FIXED_TYPES.includes(event.authoredBeat.type)).map((event)=>[event.authoredBeat.type,Object.hasOwn(event,"appearanceColor")]),BOXING_FIXED_TYPES.map((type)=>[type,false]),`guard and three Boxing obstacle types remain fixed-color for ${variant.variantId}`);}
-{const variant=paletteBoxingVariants[0];await paletteRuntime.selectVariant(variant.variantId);const privateEvents=paletteRuntime[projectionSymbol](),publicSnapshot=paletteRuntime.getSnapshot();for(const {type} of BOXING_PUNCH_CASES){const event=privateEvents.find((entry)=>entry.authoredBeat.type===type);assert.equal(event?.appearanceColor??"",(type.endsWith("_left")?"#FF0000":"#808080"),`collider ${type} maps the exact custom hand color`);}for(const type of ["guard","squat","weave_left","weave_right"]){const event=privateEvents.find((entry)=>entry.authoredBeat.type===type);assert.equal(Object.hasOwn(event??{},"appearanceColor"),false,`collider ${type} remains fixed-color`);}assert.equal(publicSnapshot.resolvedEvents.some((event)=>Object.hasOwn(event,"appearanceColor")),false,"collider public events omit private appearance");assert.equal(JSON.stringify(publicSnapshot).includes(palettePackage.notePalette.paletteHash)||JSON.stringify(publicSnapshot).includes("#FF0000")||JSON.stringify(publicSnapshot).includes("#808080"),false,"collider public snapshot omits palette provenance and colors");}
+for(const variant of paletteBoxingVariants){await paletteRuntime.selectVariant(variant.variantId);const events=paletteRuntime[projectionSymbol]().filter((event)=>event.variantId===variant.variantId);assert.deepEqual(events.filter((event)=>BOXING_PUNCH_CASES.some(({type})=>type===event.authoredBeat.type)).map((event)=>event.authoredBeat.type),BOXING_PUNCH_CASES.map(({type})=>type),`all six canonical punches render for ${variant.variantId}`);assertNoAppearanceColor(paletteRuntime[projectionSymbol](),`Boxing render events for ${variant.variantId}`);}
+{const variant=paletteBoxingVariants[0];await paletteRuntime.selectVariant(variant.variantId);const publicSnapshot=paletteRuntime.getSnapshot();assert.equal(paletteRuntime[projectionSymbol](),publicSnapshot.resolvedEvents,"Boxing render events are the resolved events unchanged");assert.equal(JSON.stringify(publicSnapshot).includes(palettePackage.notePalette.paletteHash)||JSON.stringify(publicSnapshot).includes("#FF0000")||JSON.stringify(publicSnapshot).includes("#808080"),false,"collider public snapshot omits palette provenance and colors");}
 const stalePaletteEvents = paletteRuntime[projectionSymbol]();
 await paletteRuntime.loadPackage({ package: basePackage, assets: [{ path: "song.ogg", bytes: audioBytes }] });
-assert.equal(paletteRuntime[effectivePaletteSymbol](paletteGeneration), null, "a replaced generation cannot retain the prior song palette");
 assert.notEqual(paletteRuntime[projectionSymbol](), stalePaletteEvents);
-assert.equal(paletteRuntime[projectionSymbol]().some((event) => event.appearanceColor === "#FF0000" || event.appearanceColor === "#808080"), false, "successful package replacement resolves a fresh effective palette");
-const destroyedPaletteGeneration = paletteRuntime.getSnapshot().generation;
+assert.equal(paletteRuntime[projectionSymbol](), paletteRuntime.getSnapshot().resolvedEvents, "package replacement publishes the fresh resolved events");
 paletteRuntime.destroy();
 assert.deepEqual(paletteRuntime[projectionSymbol](), [], "destroy clears private render projection state");
-assert.equal(paletteRuntime[effectivePaletteSymbol](destroyedPaletteGeneration), null, "destroy clears and invalidates the private effective palette");
 
 const stalePaletteHash = structuredClone(withPalette(basePackage, "#00FF00", "#0000FF"));
 stalePaletteHash.notePalette.left = "#FFFFFF";
@@ -643,7 +625,7 @@ assert.deepEqual(ordinaryGuard.authoredBeat.sourceEventIds, ["source-guard"]);
 const beforeRetiredSelection = runtime.getSnapshot();
 await assert.rejects(() => runtime.selectVariant(boxing.variantId, { modifierIds: ["crossed_guard"] }), hasCode("crossed_guard_reimport_required"), "retired runtime selection fails with an actionable reimport reason");
 assert.equal(runtime.getSnapshot(), beforeRetiredSelection, "retired selection does not change the published variant or events");
-const boxingRenderEvents=runtime[projectionSymbol]();assert.deepEqual(boxingRenderEvents.filter((event)=>Object.hasOwn(event,"appearanceColor")).map((event)=>[event.authoredBeat.type,event.appearanceColor]),boxingColorExpectation("#2693FF","#39C96B"),"all six canonical Boxing punches receive deterministic fallback colors");assert.deepEqual(boxingRenderEvents.filter((event)=>BOXING_FIXED_TYPES.includes(event.authoredBeat.type)).map((event)=>[event.authoredBeat.type,Object.hasOwn(event,"appearanceColor")]),[["guard",false],["weave_left",false],["weave_right",false]],"Boxing guard and retained body obstacles remain fixed-color under modifiers");assert.equal(snapshot.resolvedEvents.every((event)=>!Object.hasOwn(event,"appearanceColor")),true,"Boxing appearance remains private to the renderer projection");
+const boxingRenderEvents=runtime[projectionSymbol]();assert.equal(boxingRenderEvents.some((event)=>BOXING_PUNCH_CASES.some(({type})=>type===event.authoredBeat.type)),true,"Boxing punches render under modifiers");assertNoAppearanceColor(boxingRenderEvents,"Boxing render events under modifiers");assert.equal(boxingRenderEvents,snapshot.resolvedEvents,"Boxing render events are the resolved events unchanged");
 const emittedPackage = structuredClone(basePackage);
 emittedPackage.charts[0].prototype.modifiers = ["cross_body"];
 const emittedRuntime = createAeroContentRuntime();
@@ -723,7 +705,8 @@ const paletteExternalRuntime = createAeroContentRuntime({ fetch: async (url) => 
   ? new Response(JSON.stringify({ package: palettePackage, packageHash: `sha256:${paletteExternalHash}`, assets: [{ path: "song.ogg", url: externalAudioUrl, hash: `sha256:${audioHash}` }] }), { status: 200 })
   : new Response(audioBytes, { status: 200 }) });
 await paletteExternalRuntime.loadExternalPackage(paletteExternalUrl);
-assert.deepEqual(paletteExternalRuntime[projectionSymbol]().filter((event) => Object.hasOwn(event, "appearanceColor")).map((event) => event.appearanceColor), ["#FF0000", "#808080"], "external URL loading resolves the same private palette projection");
+assert.equal(paletteExternalRuntime[projectionSymbol](), paletteExternalRuntime.getSnapshot().resolvedEvents, "external URL loading renders the resolved events unchanged");
+assertNoAppearanceColor(paletteExternalRuntime[projectionSymbol](), "external URL render events");
 const corsRuntime = createAeroContentRuntime({ fetch: async (url) => {
   if (String(url).endsWith("package.json")) return new Response(JSON.stringify({ package: basePackage, assets: [{ path: "song.ogg", url: externalAudioUrl, hash: audioHash }] }), { status: 200 });
   throw new TypeError("CORS denied");
@@ -748,10 +731,12 @@ const paletteExportBytes = makeAeroPackage(palettePackage, paletteExternalHash, 
 const paletteHandle = Object.freeze({ ...handle, key: "palette-package", packageId: palettePackage.packageId, packageHash: { schema: "aerobeat/content_hash", version: 1, algorithm: "sha256", value: paletteExternalHash } });
 const palettePersistenceRuntime = createAeroContentRuntime({ persistenceResolver: { async exportPackage() { return paletteExportBytes; } } });
 await palettePersistenceRuntime.loadPersistenceHandle(paletteHandle);
-assert.deepEqual(palettePersistenceRuntime[projectionSymbol]().filter((event) => Object.hasOwn(event, "appearanceColor")).map((event) => event.appearanceColor), ["#FF0000", "#808080"], "AEROPKG persistence loading resolves the same private palette projection");
+assert.equal(palettePersistenceRuntime[projectionSymbol](), palettePersistenceRuntime.getSnapshot().resolvedEvents, "AEROPKG persistence loading renders the resolved events unchanged");
+assertNoAppearanceColor(palettePersistenceRuntime[projectionSymbol](), "AEROPKG persistence render events");
 const paletteFallbackRuntime = createAeroContentRuntime({ persistenceResolver: { async loadPackage() { return { package: palettePackage, assetPaths: ["song.ogg"] }; }, async readAsset() { return audioBytes; } } });
 await paletteFallbackRuntime.loadPersistenceHandle(paletteHandle, { assetHashes: { "song.ogg": audioHash } });
-assert.deepEqual(paletteFallbackRuntime[projectionSymbol]().filter((event) => Object.hasOwn(event, "appearanceColor")).map((event) => event.appearanceColor), ["#FF0000", "#808080"], "fallback persistence loading resolves the same private palette projection");
+assert.equal(paletteFallbackRuntime[projectionSymbol](), paletteFallbackRuntime.getSnapshot().resolvedEvents, "fallback persistence loading renders the resolved events unchanged");
+assertNoAppearanceColor(paletteFallbackRuntime[projectionSymbol](), "fallback persistence render events");
 const largePackageHash = hashJson(largeCanonicalPackage);
 const largeExportBytes = makeAeroPackage(largeCanonicalPackage, largePackageHash, [{ path: "song.ogg", bytes: audioBytes, hash: audioHash }]);
 const largeHandle = Object.freeze({ ...handle, key: "large-canonical", packageId: largeCanonicalPackage.packageId, packageHash: { schema: "aerobeat/content_hash", version: 1, algorithm: "sha256", value: largePackageHash } });
@@ -818,14 +803,15 @@ releaseFirst();
 await assert.rejects(() => first, hasCode("operation_aborted"));
 await second;
 assert.equal(replacing.getSnapshot().source.id, "https://example.invalid/second.json");
-assert.equal(replacing[projectionSymbol]().some((event) => event.appearanceColor === "#FF0000" || event.appearanceColor === "#808080"), false, "a stale palette-bearing load cannot overwrite the current generation");
+assert.equal(replacing[projectionSymbol](), replacing.getSnapshot().resolvedEvents, "a stale palette-bearing load cannot overwrite the current generation");
 const selectionRace = createAeroContentRuntime();
 await selectionRace.loadPackage({ package: palettePackage, assets: [{ path: "song.ogg", bytes: audioBytes }] });
 const staleSelection = selectionRace.selectVariant(selectionRace.getSnapshot().selectedVariant.variantId, { modifierIds: ["no_obstacles"] });
 const staleSelectionRejected = assert.rejects(() => staleSelection, hasCode("operation_aborted"));
 await selectionRace.loadPackage({ package: basePackage, assets: [{ path: "song.ogg", bytes: audioBytes }] });
 await staleSelectionRejected;
-assert.equal(selectionRace[projectionSymbol]().some((event) => event.appearanceColor === "#FF0000" || event.appearanceColor === "#808080"), false, "stale async variant composition cannot republish a prior generation palette");
+assert.equal(selectionRace[projectionSymbol](), selectionRace.getSnapshot().resolvedEvents, "stale async variant composition cannot republish a prior generation");
+assert.equal(selectionRace.getSnapshot().selectedVariant.provenance?.kind === "runtime_composite", false, "stale async variant composition cannot republish a prior generation (no stale composite)");
 const swapRace = createAeroContentRuntime();
 await swapRace.loadPackage({ package: palettePackage, assets: [{ path: "song.ogg", bytes: audioBytes }] });
 swapRace.setPlaybackState({ state: "paused", positionMs: 0 });
@@ -833,7 +819,8 @@ const staleSwap = swapRace.swapFutureVariant(swapRace.getSnapshot().selectedVari
 const staleSwapRejected = assert.rejects(() => staleSwap, hasCode("operation_aborted"));
 await swapRace.loadPackage({ package: basePackage, assets: [{ path: "song.ogg", bytes: audioBytes }] });
 await staleSwapRejected;
-assert.equal(swapRace[projectionSymbol]().some((event) => event.appearanceColor === "#FF0000" || event.appearanceColor === "#808080"), false, "stale future swaps cannot republish a prior generation palette");
+assert.equal(swapRace[projectionSymbol](), swapRace.getSnapshot().resolvedEvents, "stale future swaps cannot republish a prior generation");
+assert.equal(swapRace.getSnapshot().selectedVariant.provenance?.kind === "runtime_composite", false, "stale future swaps cannot republish a prior generation (no stale composite)");
 
 // Adversarial public-boundary narrowing must not execute getters or coercion hooks.
 let executed = false;
@@ -964,7 +951,8 @@ console.log("Content runtime unit checks passed.");
 /** @param {string} expected */
 function hasCode(expected) { return (error) => Boolean(error && typeof error === "object" && "code" in error && error.code === expected); }
 /** @param {Uint8Array} bytes */
-function boxingColorExpectation(left,right){return BOXING_PUNCH_CASES.map(({type,hand})=>[type,hand==="left"?left:right]);}
+/** @param {readonly Record<string, unknown>[]} events @param {string} label */
+function assertNoAppearanceColor(events, label) { assert.equal(events.some((event) => Object.hasOwn(event, "appearanceColor")), false, `${label}: note colours come from the theme, never a per-song appearanceColor`); }
 function hashBytes(bytes) { return createHash("sha256").update(bytes).digest("hex"); }
 /** @param {unknown} value */
 function hashJson(value) { return hashBytes(new TextEncoder().encode(canonical(value))); }

@@ -154,7 +154,8 @@ assert.equal(boxingHard.resolvedEvents.find((event) => event.centerTimestampMs =
 assert.deepEqual(boxingAfter.resolvedEvents.map((event) => event.eventId), ["easy-a", "shared-hash", "shared-hash~chart-boxing-hard", "hard-c"]);
 assert.equal(new Set(boxingAfter.resolvedEvents.map((event) => event.eventId)).size, boxingAfter.resolvedEvents.length);
 const renderProjection = boxingRuntime[Symbol.for("aerobeat.web-content.internal-render-projection")]();
-assert.ok(renderProjection.filter((event) => event.chartId === "chart-boxing-hard").every((event) => typeof event.appearanceColor === "string"), "sibling punches still receive palette colors");
+assert.equal(renderProjection, boxingRuntime.getSnapshot().resolvedEvents, "sibling swaps render the resolved events unchanged");
+assert.equal(renderProjection.some((event) => Object.hasOwn(event, "appearanceColor")), false, "sibling punches carry no per-song appearanceColor");
 
 // --- Runtime composites carry their requested modifiers to the sibling -------
 const compositeRuntime = createAeroContentRuntime();

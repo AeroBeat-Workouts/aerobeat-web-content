@@ -20,11 +20,9 @@ import { canonicalJson, cloneFrozenData, compareCodePoints, dataError, dataPrope
 
 const internalRenderProjectionSymbol = Symbol.for("aerobeat.web-content.internal-render-projection");
 const internalTimingMapperSymbol = Symbol.for("aerobeat.web-content.internal-timing-mapper");
-const internalEffectivePaletteSymbol = Symbol.for("aerobeat.web-content.internal-effective-palette");
 const internalSpawnTimingSymbol = Symbol.for("aerobeat.web-content.internal-spawn-timing");
 /** Canonical difficulty order for sibling listings; unknown difficulties follow by code point. */
 const SIBLING_DIFFICULTY_ORDER = Object.freeze(["Easy", "Normal", "Hard", "Expert", "ExpertPlus"]);
-const BOXING_PUNCH_HANDS=/** @type {Readonly<Record<string,"left"|"right">>} */(Object.freeze({straight_left:"left",straight_right:"right",hook_left:"left",hook_right:"right",uppercut_left:"left",uppercut_right:"right"}));
 
 /** @type {Readonly<Record<string, unknown>>} */
 export const aeroContentRuntimeCapabilities = Object.freeze({
@@ -76,8 +74,6 @@ export function createAeroContentRuntime(options = {}) {
   let loadedPackage = null;
   /** @type {((beat:number)=>number) | null} */
   let loadedBeatToTimelineMs = null;
-  /** @type {import("@aerobeat/web-contracts").AeroEffectiveNotePalette | null} */
-  let effectiveNotePalette = null;
   /** @type {DataRecord | null} */
   let spawnTiming = null;
   let packageId = null;
@@ -175,7 +171,7 @@ export function createAeroContentRuntime(options = {}) {
       const resolved = target && previousModifiers.length ? await composeRuntimeVariant(target, previousModifiers, String(packageId)) : target;
       checkGeneration(localGeneration);
       const nextEvents = resolved ? timelineFor(resolved, validated.beatToTimelineMs) : Object.freeze([]);
-      loadedPackage = validated.package; loadedBeatToTimelineMs = validated.beatToTimelineMs; effectiveNotePalette = validated.effectiveNotePalette; spawnTiming = validated.spawnTiming; packageHash = validated.packageHash;
+      loadedPackage = validated.package; loadedBeatToTimelineMs = validated.beatToTimelineMs; spawnTiming = validated.spawnTiming; packageHash = validated.packageHash;
       variantById = new Map(validated.variants.map((variant) => [variant.variantId, variant])); composedVariants.clear();
       if (resolved && resolved !== target) composedVariants.set(`${target.variantId}|${[...previousModifiers].sort().join(",")}`, resolved);
       selectedVariant = resolved;
@@ -301,8 +297,7 @@ export function createAeroContentRuntime(options = {}) {
       });
       resolvedEvents = Object.freeze([...retained, ...incoming].sort((left, right) => Number(left.centerTimestampMs) - Number(right.centerTimestampMs) || compareCodePoints(String(left.eventId), String(right.eventId))));
       selectedVariant = variant;
-      // A live sibling swap never changes mode, so the selected mode is a safe fallback.
-      renderEvents = projectRenderEvents(resolvedEvents, (event) => modeForEvent(event, variant) ?? variant.mode, requireEffectivePalette());
+      renderEvents = resolvedEvents;
       held.activeDifficulty = sibling.difficulty;
       publish();
       return publicVariant(variant);
@@ -341,7 +336,7 @@ export function createAeroContentRuntime(options = {}) {
         resolvedEvents = Object.freeze([...preserved, ...replacement].sort((left, right) => Number(left.centerTimestampMs) - Number(right.centerTimestampMs) || compareCodePoints(String(left.eventId), String(right.eventId))));
         selectedVariant = target;
         resetActiveSiblingDifficulty();
-        renderEvents = projectRenderEvents(resolvedEvents, (event) => modeForEvent(event, target), requireEffectivePalette());
+        renderEvents = resolvedEvents;
         publish();
         return target;
       }
@@ -379,7 +374,7 @@ export function createAeroContentRuntime(options = {}) {
       resolvedEvents = Object.freeze([...preserved, ...replacement].sort((left, right) => Number(left.centerTimestampMs) - Number(right.centerTimestampMs) || compareCodePoints(String(left.eventId), String(right.eventId))));
       selectedVariant = target;
       resetActiveSiblingDifficulty();
-      renderEvents = projectRenderEvents(resolvedEvents, (event) => modeForEvent(event, target), requireEffectivePalette());
+      renderEvents = resolvedEvents;
       publish();
       return target;
     },
@@ -426,12 +421,6 @@ export function createAeroContentRuntime(options = {}) {
     writable: false,
     value: Object.freeze((/** @type {number} */ expectedGeneration) => !destroyed && snapshot.state === "ready" && expectedGeneration === generation && loadedPackage && loadedBeatToTimelineMs ? loadedBeatToTimelineMs : null)
   });
-  Object.defineProperty(serviceValue, internalEffectivePaletteSymbol, {
-    configurable: false,
-    enumerable: false,
-    writable: false,
-    value: Object.freeze((/** @type {number} */ expectedGeneration) => !destroyed && snapshot.state === "ready" && expectedGeneration === generation && loadedPackage && effectiveNotePalette ? effectiveNotePalette : null)
-  });
   Object.defineProperty(serviceValue, internalSpawnTimingSymbol, {
     configurable: false,
     enumerable: false,
@@ -461,7 +450,7 @@ export function createAeroContentRuntime(options = {}) {
       const loadedAssets = await loadPackageAssets(declarations, { fetch: runtimeOptions.fetch, baseUrl: typeof raw.baseUrl === "string" ? raw.baseUrl : loadOptions.baseUrl, signal: localAbort.signal, timeoutMs: runtimeOptions.timeoutMs, maximumAssetBytes: runtimeOptions.maximumAssetBytes });
       checkCurrent(localGeneration, localAbort.signal);
       verifyPackageAudio(packageResult.song, loadedAssets);
-      loadedPackage = packageResult.package; loadedBeatToTimelineMs = packageResult.beatToTimelineMs; effectiveNotePalette = packageResult.effectiveNotePalette; spawnTiming = packageResult.spawnTiming; packageId = packageResult.packageId; packageHash = packageResult.packageHash; contentLineage = publicContentLineage(packageResult.source); assets = loadedAssets;
+      loadedPackage = packageResult.package; loadedBeatToTimelineMs = packageResult.beatToTimelineMs; spawnTiming = packageResult.spawnTiming; packageId = packageResult.packageId; packageHash = packageResult.packageHash; contentLineage = publicContentLineage(packageResult.source); assets = loadedAssets;
       variantById = new Map(packageResult.variants.map((variant) => [variant.variantId, variant])); composedVariants.clear();
       selectedVariant = packageResult.variants.find((variant) => variant.mode === "flow") ?? packageResult.variants[0] ?? null;
       setResolvedEvents(selectedVariant ? timelineFor(selectedVariant, requireTimingMapper()) : Object.freeze([]), selectedVariant);
@@ -518,24 +507,10 @@ export function createAeroContentRuntime(options = {}) {
     const charts = [...siblingSet.charts.values()].sort((left, right) => rank(left.difficulty) - rank(right.difficulty) || compareCodePoints(left.difficulty, right.difficulty));
     return Object.freeze({ songId: siblingSet.songId, activeDifficulty: siblingSet.activeDifficulty, charts: Object.freeze(charts.map((chart) => Object.freeze({ difficulty: chart.difficulty, packageId: chart.packageId, packageHash: chart.packageHash, variants: Object.freeze(chart.variants.map(publicVariant)) }))) });
   }
-  function clearLoaded() { siblingSet = null; assets = []; variantById.clear(); composedVariants.clear(); selectedVariant = null; resolvedEvents = Object.freeze([]); renderEvents = Object.freeze([]); loadedPackage = null; loadedBeatToTimelineMs = null; effectiveNotePalette = null; spawnTiming = null; packageId = null; packageHash = null; contentLineage = null; themeSnapshot = null; backgroundSnapshot = fallbackBackground(); playbackState = "idle"; playbackPositionMs = 0; judgedEventIds.clear(); activeEventIds.clear(); }
+  function clearLoaded() { siblingSet = null; assets = []; variantById.clear(); composedVariants.clear(); selectedVariant = null; resolvedEvents = Object.freeze([]); renderEvents = Object.freeze([]); loadedPackage = null; loadedBeatToTimelineMs = null; spawnTiming = null; packageId = null; packageHash = null; contentLineage = null; themeSnapshot = null; backgroundSnapshot = fallbackBackground(); playbackState = "idle"; playbackPositionMs = 0; judgedEventIds.clear(); activeEventIds.clear(); }
   /** @param {readonly DataRecord[]} events @param {RuntimeVariant | null} variant */
-  function setResolvedEvents(events, variant) { resolvedEvents = events; renderEvents = variant ? projectRenderEvents(events, (event) => modeForEvent(event, variant), requireEffectivePalette()) : Object.freeze([]); }
-  /** @param {DataRecord} event @param {RuntimeVariant} current @returns {"flow"|"boxing"|null} */
-  function modeForEvent(event, current) {
-    const variantId = String(event.variantId);
-    if (current.variantId === variantId) return current.mode;
-    const authored = variantById.get(variantId);
-    if (authored) return authored.mode;
-    for (const composed of composedVariants.values()) if (composed.variantId === variantId) return composed.mode;
-    if (siblingSet) for (const sibling of siblingSet.charts.values()) {
-      for (const variant of sibling.variants) if (variant.variantId === variantId) return variant.mode;
-      for (const composed of sibling.composed.values()) if (composed.variantId === variantId) return composed.mode;
-    }
-    return null;
-  }
+  function setResolvedEvents(events, variant) { resolvedEvents = events; renderEvents = variant ? events : Object.freeze([]); }
   function requireTimingMapper() { if (!loadedBeatToTimelineMs) throw dataError("song_timing_invalid", "Validated song timing is unavailable"); return loadedBeatToTimelineMs; }
-  function requireEffectivePalette() { if (!effectiveNotePalette) throw dataError("effective_note_palette_invalid", "Validated effective note palette is unavailable"); return effectiveNotePalette; }
   function publish() { snapshot = makeSnapshot("ready", null); notifyAll(); }
   function notifyAll() { for (const listener of [...listeners]) notify(listener); }
   /** @param {(value: typeof snapshot) => void} listener */
@@ -678,17 +653,6 @@ function timelineFor(variant, beatToTimelineMs) {
       authoredBeat: beat
     });
   }).sort((left, right) => left.centerTimestampMs - right.centerTimestampMs || compareCodePoints(left.eventId, right.eventId)));
-}
-/** @param {readonly DataRecord[]} events @param {(event:DataRecord)=>"flow"|"boxing"|null} modeFor @param {import("@aerobeat/web-contracts").AeroEffectiveNotePalette} palette */
-function projectRenderEvents(events, modeFor, palette) {
-  return Object.freeze(events.map((event) => {
-    const beat = isPlainDataRecord(event.authoredBeat) ? event.authoredBeat : null,mode=modeFor(event);
-    /** @type {"left"|"right"|null} */ let hand=null;
-    if(mode==="flow"&&beat?.type==="note"&&(beat.hand==="left"||beat.hand==="right")&&(beat.requiresDirection===true||beat.requiresDirection===false))hand=beat.hand;
-    else if(mode==="boxing"&&beat){const type=String(beat.type);if(Object.hasOwn(BOXING_PUNCH_HANDS,type))hand=BOXING_PUNCH_HANDS[type]??null;}
-    if(hand!=="left"&&hand!=="right")return event;
-    return Object.freeze({ ...event, appearanceColor: hand === "left" ? palette.left : palette.right });
-  }));
 }
 /** @param {DataRecord} event @returns {string[]} */
 function eventTargetKeys(event) { const beat = isPlainDataRecord(event.authoredBeat) ? event.authoredBeat : null; const lineage = beat && Array.isArray(beat.sourceEventIds) ? beat.sourceEventIds.filter((entry) => typeof entry === "string").map((entry) => `source:${entry}`) : []; return lineage.length > 0 ? lineage : [`target:${String(event.centerTimestampMs)}:${String(beat?.type ?? "")}`]; }
