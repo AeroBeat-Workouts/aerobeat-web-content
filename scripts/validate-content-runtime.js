@@ -114,6 +114,29 @@ for (const [mutate, code] of [
   mutate(tampered);
   await assert.rejects(() => validateRuntimePackage(tampered), hasCode(code), `paired package rejects ${code}`);
 }
+// 0.1.1 (m5ix.25): imports add a third collider chart for VR controllers (boxing_collider_vr_v1,
+// denser 200 ms floor). It is its own variant with its own score identity; no knee beats.
+const triple = structuredClone(paired);
+const vrChart = structuredClone(noKneeChart);
+vrChart.chartId = noKneeChart.chartId.replace("-boxing-collider-", "-boxing-collider-vr-");
+vrChart.prototype.rulesetId = "boxing_collider_vr_v1";
+vrChart.prototype.rulesetHash = `sha256:${hashJson({ contractId: vrChart.prototype.contractId, rulesetId: vrChart.prototype.rulesetId, version: vrChart.prototype.rulesetVersion })}`;
+vrChart.prototype.contentHash = `sha256:${hashJson({ beats: vrChart.beats, sourceHash: vrChart.prototype.sourceHash, rulesetId: vrChart.prototype.rulesetId })}`;
+triple.charts.splice(2, 0, vrChart);
+triple.sets.push({ ...triple.sets[0], setId: triple.sets[0].setId.replace("-boxing-collider-", "-boxing-collider-vr-"), chartId: vrChart.chartId });
+triple.conversionTrace.boxing.push({ ...structuredClone(triple.conversionTrace.boxing[0]), chartId: vrChart.chartId, rulesetId: vrChart.prototype.rulesetId, contentHash: vrChart.prototype.contentHash });
+const tripleResult = await validateRuntimePackage(triple);
+const tripleBoxing = tripleResult.variants.filter((variant) => variant.mode === "boxing");
+assert.deepEqual(tripleBoxing.map((variant) => variant.rulesetId), ["boxing_collider_v1", "boxing_collider_knee_v1", "boxing_collider_vr_v1"]);
+assert.equal(new Set(tripleBoxing.map((variant) => variant.scoreIdentityHash.value)).size, 3, "the VR chart has its own score identity");
+for (const [mutate, code] of [
+  [(value) => { value.charts[2].beats[0] = structuredClone(value.charts[1].beats[0]); }, "knee_ruleset_invalid"],
+  [(value) => { value.conversionTrace.boxing.pop(); }, "boxing_trace_invalid"]
+]) {
+  const tampered = structuredClone(triple);
+  mutate(tampered);
+  await assert.rejects(() => validateRuntimePackage(tampered), hasCode(code), `VR package rejects ${code}`);
+}
 const compositeModifiers = ["obstacle_visual_only"];
 const [successorColliderComposite, repeatedColliderComposite] = await Promise.all([
   composeRuntimeVariant(successorFlowVariant, compositeModifiers, successorValidation.packageId),

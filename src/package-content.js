@@ -20,6 +20,8 @@ const FLOW_GRID_RULESET_ID = "flow_grid_v2";
 const BOXING_COLLIDER_RULESET_ID = "boxing_collider_v1";
 /** Newly imported knee-enabled charts have an independent score/ruleset identity. */
 const BOXING_COLLIDER_KNEE_RULESET_ID = "boxing_collider_knee_v1";
+// 0.1.1 (m5ix.25): VR controllers get their own collider chart (200 ms event floor; webcam keeps 250 ms).
+const BOXING_COLLIDER_VR_RULESET_ID = "boxing_collider_vr_v1";
 /** Current sole variant; the two-variant legacy bind remains accepted for historical reads. */
 const FLOW_RULESET_VARIANTS = Object.freeze([FLOW_COLLIDERS_RULESET_ID]);
 
@@ -58,7 +60,7 @@ export async function validateRuntimePackage(packageValue, options = {}) {
   const charts = requireArray(packageRecord.charts, "charts_invalid");
   // New imports carry Flow plus distinct no-knee/knee collider charts. Older
   // single-collider and four-recipe matrix packages remain readable as-is.
-  if (charts.length !== 2 && charts.length !== 3 && charts.length !== 5) throw dataError("chart_count_invalid", "Package must contain Flow plus one or two collider, or four legacy Boxing charts");
+  if (charts.length < 2 || charts.length > 5) throw dataError("chart_count_invalid", "Package must contain Flow plus one to three collider (no-knee, knee, VR), or four legacy Boxing charts");
   const chartIds = new Set();
   /** @type {RuntimeVariant[]} */
   const variants = [];
@@ -107,7 +109,7 @@ export async function validateRuntimePackage(packageValue, options = {}) {
       requireHashString(prototype.rulesetHash, "ruleset_hash_invalid");
       rulesetId = requireString(prototype.rulesetId, "ruleset_invalid");
       validateKneeEvents(beats, rulesetId);
-      const colliderVariant = rulesetId === BOXING_COLLIDER_RULESET_ID || rulesetId === BOXING_COLLIDER_KNEE_RULESET_ID;
+      const colliderVariant = rulesetId === BOXING_COLLIDER_RULESET_ID || rulesetId === BOXING_COLLIDER_KNEE_RULESET_ID || rulesetId === BOXING_COLLIDER_VR_RULESET_ID;
       if (colliderVariant) {
         // z7nw — the single collider variant carries no conversion recipe identity at all.
         if (Object.hasOwn(prototype, "recipeId")) throw dataError("recipe_invalid", "Collider Boxing chart must carry no conversion recipe identity");
@@ -115,7 +117,7 @@ export async function validateRuntimePackage(packageValue, options = {}) {
         recipeId = requireString(prototype.recipeId, "recipe_invalid");
         if (!conversionRecipeIds.includes(/** @type {"row_family_balanced_height_v1" | "cut_family_source_height_v1"} */ (recipeId))) throw dataError("recipe_invalid", "Conversion recipe is unsupported");
       }
-      if (!rulesetIds.includes(/** @type {"flow_grid_v1" | "flow_colliders_v1" | "boxing_semantic_track_v1" | "boxing_spatial_grid_v1" | "boxing_collider_v1" | "boxing_collider_knee_v1"} */ (rulesetId))) throw dataError("ruleset_invalid", "Boxing ruleset is unsupported");
+      if (!rulesetIds.includes(/** @type {"flow_grid_v1" | "flow_colliders_v1" | "boxing_semantic_track_v1" | "boxing_spatial_grid_v1" | "boxing_collider_v1" | "boxing_collider_knee_v1" | "boxing_collider_vr_v1"} */ (rulesetId))) throw dataError("ruleset_invalid", "Boxing ruleset is unsupported");
       if (options.supportedRulesetIds && !options.supportedRulesetIds.includes(rulesetId)) throw dataError("ruleset_unavailable", `Ruleset ${rulesetId} is unavailable`);
       if (options.supportedRecipeIds && !colliderVariant && !options.supportedRecipeIds.includes(/** @type {string} */ (recipeId))) throw dataError("recipe_unavailable", `Recipe ${recipeId} is unavailable`);
       modifierIds = normalizeModifiers(prototype.modifiers, true);
@@ -155,15 +157,18 @@ export async function validateRuntimePackage(packageValue, options = {}) {
   }
   if (flowCount !== 1) throw dataError("flow_variant_invalid", "Package must contain exactly one Flow chart");
   validateFlowTraceBinding(packageRecord.conversionTrace, notePalette, flowContentHash, packageSource);
-  // Exactly one no-knee collider remains valid for stored packages; new imports
-  // add exactly one knee-enabled collider. The old four-recipe matrix stays separate.
+  // Exactly one no-knee collider remains valid for stored packages; imports
+  // add exactly one knee-enabled collider, and 0.1.1 imports also one VR collider. The old four-recipe matrix stays separate.
   const boxingCharts = /** @type {DataRecord[]} */ (charts.filter((chartValue) => isPlainDataRecord(chartValue) && chartValue.mode === "boxing"));
   const noKnee = boxingCharts.filter((chartValue) => isPlainDataRecord(chartValue.prototype) && chartValue.prototype.rulesetId === BOXING_COLLIDER_RULESET_ID);
   const withKnee = boxingCharts.filter((chartValue) => isPlainDataRecord(chartValue.prototype) && chartValue.prototype.rulesetId === BOXING_COLLIDER_KNEE_RULESET_ID);
-  if (charts.length === 3 && noKnee.length === 1 && withKnee.length === 1 && boxingCharts.length === 2 && matrix.size === 0) {
-    validatePairedBoxingTraceBinding(packageRecord.conversionTrace, noKnee[0], withKnee[0]);
-  } else if (charts.length === 2 && noKnee.length === 1 && withKnee.length === 0 && boxingCharts.length === 1 && matrix.size === 0) { /* stored single-collider shape */ }
-  else if (charts.length === 5 && noKnee.length === 0 && withKnee.length === 0 && boxingCharts.length === 4) {
+  const vr = boxingCharts.filter((chartValue) => isPlainDataRecord(chartValue.prototype) && chartValue.prototype.rulesetId === BOXING_COLLIDER_VR_RULESET_ID);
+  if (charts.length === 4 && noKnee.length === 1 && withKnee.length === 1 && vr.length === 1 && boxingCharts.length === 3 && matrix.size === 0) {
+    validatePairedBoxingTraceBinding(packageRecord.conversionTrace, [noKnee[0], withKnee[0], vr[0]]);
+  } else if (charts.length === 3 && noKnee.length === 1 && withKnee.length === 1 && vr.length === 0 && boxingCharts.length === 2 && matrix.size === 0) {
+    validatePairedBoxingTraceBinding(packageRecord.conversionTrace, [noKnee[0], withKnee[0]]);
+  } else if (charts.length === 2 && noKnee.length === 1 && withKnee.length === 0 && vr.length === 0 && boxingCharts.length === 1 && matrix.size === 0) { /* stored single-collider shape */ }
+  else if (charts.length === 5 && noKnee.length === 0 && withKnee.length === 0 && vr.length === 0 && boxingCharts.length === 4) {
     const expectedMatrix = conversionRecipeIds.flatMap((recipe) => ["boxing_semantic_track_v1", "boxing_spatial_grid_v1"].map((ruleset) => `${recipe}|${ruleset}`));
     if (matrix.size !== 4 || !expectedMatrix.every((identity) => matrix.has(identity))) throw dataError("boxing_matrix_incomplete", "Legacy package does not contain all four Boxing prototype variants");
   } else throw dataError("boxing_shape_mixed", "Boxing charts mix collider and legacy variants; each package shape must be consistent");
@@ -292,7 +297,7 @@ async function validatePackageConverterProfile(packageRecord) {
   const boxing = requireArray(trace.boxing, "converter_profile_boxing_trace_mismatch");
   // New paired collider imports, prior single-collider packages and legacy
   // four-chart matrix packages all carry matching profile-authored traces.
-  if (boxing.length !== 1 && boxing.length !== 2 && boxing.length !== 4) throw dataError("converter_profile_boxing_trace_mismatch", "Profile-authored packages require one or two collider or four legacy Boxing trace profiles");
+  if (boxing.length < 1 || boxing.length > 4) throw dataError("converter_profile_boxing_trace_mismatch", "Profile-authored packages require one to three collider or four legacy Boxing trace profiles");
   for (const value of boxing) {
     const boxingTrace = requireRecord(value, "converter_profile_boxing_trace_mismatch");
     const boxingProfile = await normalizeConverterProfile(boxingTrace.converterProfile);
@@ -394,12 +399,12 @@ function validateSets(setsValue, chartIds) {
   if ([...chartIds].some((chartId) => !linkedCharts.has(chartId))) throw dataError("set_reference_missing", "Every chart must have a set reference");
 }
 
-/** @param {unknown} traceValue @param {DataRecord} noKnee @param {DataRecord} withKnee */
-function validatePairedBoxingTraceBinding(traceValue, noKnee, withKnee) {
+/** Every collider chart (no-knee, knee, and since 0.1.1 VR) binds exactly one trace. @param {unknown} traceValue @param {readonly DataRecord[]} colliderCharts */
+function validatePairedBoxingTraceBinding(traceValue, colliderCharts) {
   const trace = requireRecord(traceValue, "boxing_trace_invalid");
   const boxing = requireArray(trace.boxing, "boxing_trace_invalid");
-  if (boxing.length !== 2) throw dataError("boxing_trace_invalid", "Paired Boxing variants require exactly two bound traces");
-  const expected = new Map([noKnee, withKnee].map((chart) => [chart.chartId, chart]));
+  if (boxing.length !== colliderCharts.length) throw dataError("boxing_trace_invalid", "Each collider Boxing chart requires exactly one bound trace");
+  const expected = new Map(colliderCharts.map((chart) => [chart.chartId, chart]));
   for (const entry of boxing) {
     const row = requireRecord(entry, "boxing_trace_invalid");
     const chartId = requireString(row.chartId, "boxing_trace_invalid");
