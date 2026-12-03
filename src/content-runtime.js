@@ -281,7 +281,7 @@ export function createAeroContentRuntime(options = {}) {
       const replacedIds = new Set(resolvedEvents.filter((event) => Number(event.centerTimestampMs) >= switchAtMs).map((event) => String(event.eventId)));
       for (const eventId of [...judgedEventIds, ...activeEventIds]) if (replacedIds.has(eventId)) throw dataError("sibling_swap_events_in_flight", "A judged or active event lies at or after the switch time");
       const retainedIds = new Set(retained.map((event) => String(event.eventId)));
-      const future = timelineFor(variant, sibling.beatToTimelineMs).filter((event) => Number(event.centerTimestampMs) >= switchAtMs);
+      const future = recoverableIncoming(retained, timelineFor(variant, sibling.beatToTimelineMs).filter((event) => Number(event.centerTimestampMs) >= switchAtMs), variant);
       const takenIds = new Set([...retainedIds, ...future.map((event) => String(event.eventId))]);
       const incoming = future.map((event) => {
         const eventId = String(event.eventId);
@@ -332,7 +332,7 @@ export function createAeroContentRuntime(options = {}) {
         const preserved = modeChanged ? [] : resolvedEvents.filter((event) => Number(event.centerTimestampMs) < playbackPositionMs || judgedEventIds.has(String(event.eventId)) || activeEventIds.has(String(event.eventId)));
         const preservedIds = new Set(preserved.map((event) => String(event.eventId)));
         const preservedTargets = new Set(preserved.flatMap(eventTargetKeys));
-        const replacement = future.filter((event) => Number(event.centerTimestampMs) >= playbackPositionMs && !preservedIds.has(String(event.eventId)) && eventTargetKeys(event).every((key) => !preservedTargets.has(key)));
+        const replacement = recoverableIncoming(preserved, future.filter((event) => Number(event.centerTimestampMs) >= playbackPositionMs && !preservedIds.has(String(event.eventId)) && eventTargetKeys(event).every((key) => !preservedTargets.has(key))), target);
         resolvedEvents = Object.freeze([...preserved, ...replacement].sort((left, right) => Number(left.centerTimestampMs) - Number(right.centerTimestampMs) || compareCodePoints(String(left.eventId), String(right.eventId))));
         selectedVariant = target;
         resetActiveSiblingDifficulty();
@@ -370,7 +370,7 @@ export function createAeroContentRuntime(options = {}) {
       const preserved = modeChanged ? [] : resolvedEvents.filter((event) => Number(event.centerTimestampMs) < playbackPositionMs || judgedEventIds.has(String(event.eventId)) || activeEventIds.has(String(event.eventId)));
       const preservedIds = new Set(preserved.map((event) => String(event.eventId)));
       const preservedTargets = new Set(preserved.flatMap(eventTargetKeys));
-      const replacement = future.filter((event) => Number(event.centerTimestampMs) >= playbackPositionMs && !preservedIds.has(String(event.eventId)) && eventTargetKeys(event).every((key) => !preservedTargets.has(key)));
+      const replacement = recoverableIncoming(preserved, future.filter((event) => Number(event.centerTimestampMs) >= playbackPositionMs && !preservedIds.has(String(event.eventId)) && eventTargetKeys(event).every((key) => !preservedTargets.has(key))), target);
       resolvedEvents = Object.freeze([...preserved, ...replacement].sort((left, right) => Number(left.centerTimestampMs) - Number(right.centerTimestampMs) || compareCodePoints(String(left.eventId), String(right.eventId))));
       selectedVariant = target;
       resetActiveSiblingDifficulty();
@@ -613,7 +613,7 @@ function normalizeLoadOptions(value) {
   return Object.freeze(result);
 }
 /** @param {unknown} value */
-function normalizeModifierSelection(value) { if (!isPlainDataRecord(value)) throw dataError("selection_invalid", "Variant selection must be a plain record"); return normalizeOptionalStringArray(dataProperty(value, "modifierIds"), 7, "modifiers_invalid") ?? Object.freeze([]); }
+function normalizeModifierSelection(value) { if (!isPlainDataRecord(value)) throw dataError("selection_invalid", "Variant selection must be a plain record"); return normalizeOptionalStringArray(dataProperty(value, "modifierIds"), 10, "modifiers_invalid") ?? Object.freeze([]); }
 /** @param {unknown} value */
 function normalizePlaybackState(value) {
   if (!isPlainDataRecord(value)) throw dataError("playback_state_invalid", "Playback state must be a plain record");
@@ -654,6 +654,32 @@ function timelineFor(variant, beatToTimelineMs) {
     });
   }).sort((left, right) => left.centerTimestampMs - right.centerTimestampMs || compareCodePoints(left.eventId, right.eventId)));
 }
+/**
+ * Keep existing frozen targets, but never introduce a one-hand demand inside
+ * their recovery windows (including a sustained target crossing a swap seam).
+ * @param {readonly DataRecord[]} preserved
+ * @param {readonly DataRecord[]} incoming
+ * @param {RuntimeVariant} variant
+ * @returns {readonly DataRecord[]}
+ */
+function recoverableIncoming(preserved, incoming, variant) {
+  if (!variant.modifierIds.some((id) => id === "one_handed_left" || id === "one_handed_right")) return incoming;
+  const held = [...preserved].sort((a, b) => Number(a.centerTimestampMs) - Number(b.centerTimestampMs));
+  let cursor = 0;
+  let availableAt = -Infinity;
+  return incoming.filter((event) => {
+    const start = Number(event.centerTimestampMs);
+    const end = Number(event.intervalEndTimestampMs ?? start);
+    while (cursor < held.length && Number(held[cursor].centerTimestampMs) <= start) {
+      availableAt = Math.max(availableAt, Number(held[cursor].intervalEndTimestampMs ?? held[cursor].centerTimestampMs) + 400);
+      cursor += 1;
+    }
+    if (start < availableAt || (cursor < held.length && end + 400 > Number(held[cursor].centerTimestampMs))) return false;
+    availableAt = end + 400;
+    return true;
+  });
+}
+
 /** @param {DataRecord} event @returns {string[]} */
 function eventTargetKeys(event) { const beat = isPlainDataRecord(event.authoredBeat) ? event.authoredBeat : null; const lineage = beat && Array.isArray(beat.sourceEventIds) ? beat.sourceEventIds.filter((entry) => typeof entry === "string").map((entry) => `source:${entry}`) : []; return lineage.length > 0 ? lineage : [`target:${String(event.centerTimestampMs)}:${String(beat?.type ?? "")}`]; }
 /** @param {readonly string[]} values */

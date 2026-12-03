@@ -1,0 +1,118 @@
+// @ts-check
+
+import { canonicalJson, dataError, isPlainDataRecord } from "./runtime-data.js";
+
+/** Runtime selection only: never use this list to admit authored packages. */
+export const runtimeOnlyModifierIds = Object.freeze(["seated", "one_handed_left", "one_handed_right", "mirror"]);
+
+/** @typedef {Record<string, unknown>} Beat */
+
+/**
+ * Operates only on mutable copies of already validated beats. Mirror is applied
+ * first; the selected physical hand wins after reflection. Accessibility removes
+ * avoidance hazards rather than inventing new collision or body-evidence rules.
+ * @param {Beat[]} beats
+ * @param {readonly string[]} modifiers
+ * @param {(beat: number) => number} [beatToTimelineMs]
+ * @returns {Beat[]}
+ */
+export function transformRuntimeBeats(beats, modifiers, beatToTimelineMs) {
+  if (modifiers.includes("mirror")) for (const beat of beats) mirrorBeat(beat);
+  const seated = modifiers.includes("seated");
+  const hand = modifiers.includes("one_handed_left") ? "left" : modifiers.includes("one_handed_right") ? "right" : null;
+  if (seated || hand) {
+    beats = beats.filter((beat) => !/^(knee_|squat$|weave_|obstacle$|bomb$)/u.test(String(beat.type)));
+    if (hand) beats = beats.filter((beat) => !["guard", "arc", "burst"].includes(String(beat.type)));
+    for (const beat of beats) {
+      if (hand) {
+        const oldHand = beat.hand ?? (String(beat.type).endsWith("_left") ? "left" : "right");
+        if (oldHand !== hand) mirrorBeat(beat);
+        if (beat.hand !== undefined) beat.hand = hand;
+        beat.type = String(beat.type).replace(/_(left|right)$/u, `_${hand}`);
+      }
+      const mapCell = (/** @type {number} */ cell) => (seated ? 4 : Math.floor(cell / 4) * 4) + (hand ? (hand === "left" ? 1 : 2) : cell % 4 < 2 ? 1 : 2);
+      remapTargets(beat, mapCell);
+    }
+  }
+  if (!hand) return beats;
+  if (!beatToTimelineMs) throw dataError("runtime_modifier_timing_required", "One-handed composition requires the original validated variant with song timing");
+  // Canonical tie-breaking is independent of input event order. Simultaneous
+  // Boxing lineage becomes one target, not two hits at the same location.
+  const ordered = beats.map((beat) => ({ beat, key: canonicalJson(beat), time: beatToTimelineMs(Number(beat.start)) }))
+    .sort((a, b) => a.time - b.time || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  const merged = [];
+  for (const item of ordered) {
+    const previous = merged[merged.length - 1];
+    if (previous && previous.time === item.time) {
+      // Keep the authored per-event lineage bound; excess sources are dropped
+      // along with their extra simultaneous demands, not sent to gameplay.
+      if (Array.isArray(previous.beat.sourceEventIds) && Array.isArray(item.beat.sourceEventIds)) previous.beat.sourceEventIds = [...new Set([...previous.beat.sourceEventIds, ...item.beat.sourceEventIds])].sort().slice(0, 64);
+      if (typeof item.beat.end === "number") previous.beat.end = Math.max(Number(previous.beat.end ?? previous.beat.start), item.beat.end);
+    } else merged.push(item);
+  }
+  const result = [];
+  let availableAt = -Infinity;
+  for (const { beat, time } of merged) {
+    if (time < availableAt) continue;
+    result.push(beat);
+    availableAt = beatToTimelineMs(Number(beat.end ?? beat.start)) + 400;
+  }
+  return result;
+}
+
+/** @param {number} cell @param {number} [width] */
+function reflectedCell(cell, width = 4) { return Math.floor(cell / width) * width + width - 1 - cell % width; }
+/** @param {unknown} direction */
+function reflectedDirection(direction) {
+  if (typeof direction === "number") return [0, 1, 3, 2, 5, 4, 7, 6, 8][direction];
+  if (typeof direction === "string") return direction.replace(/left|right/gu, (side) => side === "left" ? "right" : "left");
+  return direction;
+}
+/** @param {Beat} beat */
+function mirrorBeat(beat) {
+  if (beat.hand === "left" || beat.hand === "right") beat.hand = beat.hand === "left" ? "right" : "left";
+  beat.type = String(beat.type).replace(/_(left|right)$/u, (side) => side === "_left" ? "_right" : "_left");
+  for (const key of ["placement", "startPlacement", "endPlacement", "tailPlacement"]) if (typeof beat[key] === "number") beat[key] = reflectedCell(beat[key]);
+  for (const key of ["direction", "startDirection", "endDirection"]) if (beat[key] !== undefined) beat[key] = reflectedDirection(beat[key]);
+  if (typeof beat.angleOffset === "number") beat.angleOffset = beat.angleOffset === 0 ? 0 : -beat.angleOffset;
+  if (isPlainDataRecord(beat.spatialTarget)) {
+    const target = beat.spatialTarget;
+    for (const key of ["targetCell", "sourceCell"]) if (typeof target[key] === "number" && target[key] >= 0) target[key] = reflectedCell(target[key]);
+    if (Array.isArray(target.acceptedSubcells)) target.acceptedSubcells = target.acceptedSubcells.map((cell) => reflectedCell(Number(cell), 8)).sort((a, b) => a - b);
+    if (target.entryDirection !== undefined) target.entryDirection = reflectedDirection(target.entryDirection);
+  }
+  if (isPlainDataRecord(beat.guardTarget)) {
+    const target = beat.guardTarget;
+    const left = target.leftCell;
+    target.leftCell = reflectedCell(Number(target.rightCell));
+    target.rightCell = reflectedCell(Number(left));
+  }
+  for (const key of ["sourceGeometry", "gameplayGeometry"]) if (isPlainDataRecord(beat[key])) {
+    const geometry = beat[key];
+    geometry.x = 4 - Number(geometry.x) - Number(geometry.width);
+  }
+  for (const key of ["gridMask", "blockedCells"]) if (Array.isArray(beat[key])) beat[key] = beat[key].map((cell) => reflectedCell(Number(cell))).sort((a, b) => a - b);
+  if (isPlainDataRecord(beat.checkpoint) && Array.isArray(beat.checkpoint.noseSafeCells)) beat.checkpoint.noseSafeCells = beat.checkpoint.noseSafeCells.map((cell) => reflectedCell(Number(cell))).sort((a, b) => a - b);
+}
+
+/** @param {Beat} beat @param {(cell: number) => number} mapCell */
+function remapTargets(beat, mapCell) {
+  for (const key of ["placement", "startPlacement", "endPlacement", "tailPlacement"]) if (typeof beat[key] === "number") beat[key] = mapCell(beat[key]);
+  if (isPlainDataRecord(beat.spatialTarget)) {
+    const target = beat.spatialTarget;
+    const oldCell = Number(target.targetCell);
+    const newCell = mapCell(oldCell);
+    target.targetCell = newCell;
+    if (Array.isArray(target.acceptedSubcells)) target.acceptedSubcells = target.acceptedSubcells.map((value) => {
+      const subcell = Number(value);
+      return (Math.floor(newCell / 4) * 2 + Math.floor(subcell / 8) % 2) * 8 + newCell % 4 * 2 + subcell % 2;
+    }).sort((a, b) => a - b);
+    if (typeof target.sourceCell === "number" && target.sourceCell >= 0) target.sourceCell = mapCell(target.sourceCell);
+    // Collapsed entry paths cannot demand movement out of and into one cell.
+    if (target.sourceCell === newCell) { delete target.sourceCell; delete target.entryDirection; }
+  }
+  if (isPlainDataRecord(beat.guardTarget)) {
+    beat.guardTarget.leftCell = mapCell(Number(beat.guardTarget.leftCell));
+    beat.guardTarget.rightCell = mapCell(Number(beat.guardTarget.rightCell));
+  }
+}

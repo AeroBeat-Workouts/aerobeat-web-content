@@ -12,6 +12,12 @@ import {
 } from "@aerobeat/web-contracts";
 import { canonicalJson, cloneFrozenData, dataError, hasExactDataKeys, isPlainDataRecord, runtimePackageDataLimits, sha256Hex } from "./runtime-data.js";
 import { validateSpawnTiming } from "./spawn-timing.js";
+import { runtimeOnlyModifierIds, transformRuntimeBeats } from "./runtime-modifiers.js";
+
+/** Private timing and root references never enter authored bytes or snapshots. */
+const variantTiming = new WeakMap();
+const compositeRoots = new WeakMap();
+const runtimeModifierIds = Object.freeze([...mapModifierIds, ...runtimeOnlyModifierIds]);
 
 const FLOW_COLLIDERS_RULESET_ID = "flow_colliders_v1";
 /** Retired Flow Grid ruleset, recognized only in historical stored bytes. */
@@ -153,6 +159,7 @@ export async function validateRuntimePackage(packageValue, options = {}) {
         provenance: Object.freeze({ schema: "aerobeat/runtime_variant_provenance", version: 1, kind: "authored", baseVariantId: null, requestedModifierIds: Object.freeze([]), effectiveModifierIds: Object.freeze([...modifierIds]) }),
         chart
       }));
+      variantTiming.set(variants[variants.length - 1], beatToTimelineMs);
     }
   }
   if (flowCount !== 1) throw dataError("flow_variant_invalid", "Package must contain exactly one Flow chart");
@@ -218,10 +225,16 @@ export function assertCurrentFlowRulesetBinding(packageValue) {
  * @returns {Promise<RuntimeVariant>}
  */
 export async function composeRuntimeVariant(base, requestedModifiers, packageId) {
-  const requested = normalizeModifiers(requestedModifiers);
-  const modifiers = normalizeModifiers([...base.modifierIds, ...requested]);
+  let requested = normalizeModifiers(requestedModifiers);
+  const modifiers = normalizeModifiers([...new Set([...base.modifierIds, ...requested])]);
   if (modifiers.includes("no_obstacles") && modifiers.includes("obstacle_visual_only")) throw dataError("modifier_conflict", "Obstacle accessibility modes are mutually exclusive");
+  if (modifiers.includes("one_handed_left") && modifiers.includes("one_handed_right")) throw dataError("modifier_conflict", "Choose exactly one physical hand");
   if (modifiers.every((entry, index) => entry === base.modifierIds[index]) && modifiers.length === base.modifierIds.length) return base;
+  const root = compositeRoots.get(base);
+  if (root) {
+    requested = normalizeModifiers([...new Set([...base.provenance.requestedModifierIds, ...requested])]);
+    base = root;
+  }
   const chartCopy = /** @type {Record<string, unknown>} */ (cloneMutable(base.chart));
   let beats = /** @type {Record<string, unknown>[]} */ (requireArray(chartCopy.beats, "chart_beats_invalid").map((beat) => /** @type {Record<string, unknown>} */ (cloneMutable(beat))));
   if (modifiers.includes("no_squats")) beats = beats.filter((beat) => beat.type !== "squat");
@@ -237,6 +250,7 @@ export async function composeRuntimeVariant(base, requestedModifiers, packageId)
       }
     }
   }
+  beats = transformRuntimeBeats(beats, modifiers, variantTiming.get(base));
   chartCopy.beats = beats;
   const chartSuffixSeed = await sha256Hex(canonicalJson({ baseChartId: base.chartId, modifiers }));
   const chartId = `${base.chartId}~mods-${chartSuffixSeed.slice(0, 12)}`;
@@ -263,7 +277,7 @@ export async function composeRuntimeVariant(base, requestedModifiers, packageId)
   const mapHashValue = base.mode === "flow" ? requireHashString(frozenChart.contentHash, "flow_content_hash_invalid").slice(7) : await sha256Hex(canonicalJson(frozenChart));
   const scoringMapHashValue = base.mode === "flow" ? await sha256Hex(canonicalJson(flowScoringProjection(frozenChart))) : mapHashValue;
   const scoreValue = await sha256Hex(canonicalJson({ packageId, chartId, rulesetId: base.rulesetId, recipeId: base.recipeId, modifiers, mapHashValue: scoringMapHashValue, ranked: false }));
-  return Object.freeze({
+  const composite = Object.freeze({
     variantId,
     chartId,
     mode: base.mode,
@@ -277,6 +291,9 @@ export async function composeRuntimeVariant(base, requestedModifiers, packageId)
     provenance: Object.freeze({ schema: "aerobeat/runtime_variant_provenance", version: 1, kind: "runtime_composite", baseVariantId: base.variantId, requestedModifierIds: Object.freeze(requested), effectiveModifierIds: Object.freeze([...modifiers]) }),
     chart: frozenChart
   });
+  variantTiming.set(composite, variantTiming.get(base));
+  compositeRoots.set(composite, base);
+  return composite;
 }
 
 /** @param {DataRecord} packageRecord @returns {Promise<Readonly<Record<string, unknown>> | null>} */
@@ -682,10 +699,11 @@ function requireHashString(value, code) { if (typeof value !== "string" || !/^sh
 function normalizeDeclaredHash(value) { if (value === null || value === undefined) return ""; if (typeof value === "string") { if (!/^sha256:[0-9a-f]{64}$/u.test(value)) throw dataError("package_hash_invalid", "Declared package hash is invalid"); return value.slice(7); } if (hasExactDataKeys(value, ["schema", "version", "algorithm", "value"]) && value.schema === "aerobeat/content_hash" && value.version === 1 && value.algorithm === "sha256" && typeof value.value === "string" && /^[0-9a-f]{64}$/u.test(value.value)) return value.value; throw dataError("package_hash_invalid", "Declared package hash is invalid"); }
 /** @param {unknown} value @param {boolean} [authored] @returns {string[]} */
 function normalizeModifiers(value, authored = false) {
-  if (!Array.isArray(value) || value.length > mapModifierIds.length || value.some((entry) => typeof entry !== "string")) throw dataError("modifiers_invalid", "Modifiers must be a bounded string array");
+  const allowed = authored ? mapModifierIds : runtimeModifierIds;
+  if (!Array.isArray(value) || value.length > allowed.length || value.some((entry) => typeof entry !== "string")) throw dataError("modifiers_invalid", "Modifiers must be a bounded string array");
   const result = [...new Set(value)].sort();
   if (!authored && result.includes("crossed_guard")) throw crossedGuardReimportRequired();
-  if (result.some((entry) => !(authored && entry === "crossed_guard") && !mapModifierIds.includes(/** @type {"no_squats" | "no_weaves" | "any_punch" | "cross_body"} */ (entry)))) throw dataError("modifier_invalid", "Modifier is unsupported");
+  if (result.some((entry) => !(authored && entry === "crossed_guard") && !allowed.includes(entry))) throw dataError("modifier_invalid", "Modifier is unsupported");
   return result;
 }
 /** A signed historical cross requires fresh same-side authoring; never rewrite hash-bound beats. */

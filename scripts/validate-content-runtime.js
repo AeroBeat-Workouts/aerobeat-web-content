@@ -946,7 +946,236 @@ for (const crossing of ["reversed_left", "reversed_right", "crossed_flag", "cros
   assert.equal(backToFlow.resolvedEvents.some((event) => event.variantId === boxingModeVariant.variantId), false, "no old-Boxing beat survives a Boxing -> Flow mode switch");
 }
 
+await verifyRuntimeAccessibility();
 console.log("Content runtime unit checks passed.");
+
+// Exercise selection and real resolved envelopes, not only the pure transform.
+async function verifyRuntimeAccessibility() {
+  const fixture = structuredClone(basePackage);
+  const flow = fixture.charts.find((chart) => chart.mode === "flow");
+  flow.beats = [
+    ...Array.from({ length: 12 }, (_, index) => ({ start: index + 1, type: "note", hand: index % 2 ? "right" : "left", placement: index, requiresDirection: index % 9 !== 8, ...(index % 9 === 8 ? {} : { direction: index % 9 }), angleOffset: index % 2 ? 15 : -15 })),
+    { start: 13, end: 14, type: "arc", hand: "left", startPlacement: 0, endPlacement: 11, startDirection: 4, endDirection: 7, headCurveMultiplier: 1, tailCurveMultiplier: 1, midAnchorMode: 0 },
+    { start: 15, end: 16, type: "burst", hand: "right", placement: 3, tailPlacement: 8, direction: 2, checkpointCount: 3 },
+    { start: 17, type: "bomb", placement: 0 },
+    { start: 18, end: 19, type: "obstacle", sourceGeometry, gameplayGeometry, gridMask: [1, 5, 9] }
+  ];
+  rehashFlow(fixture);
+  const originalBytes = canonical(fixture);
+  for (const modifier of ["seated", "one_handed_left", "one_handed_right", "mirror"]) {
+    const authored = structuredClone(fixture);
+    authored.charts.find((chart) => chart.mode === "boxing").prototype.modifiers = [modifier];
+    await assert.rejects(() => validateRuntimePackage(authored, { declaredPackageHash: `sha256:${hashJson(authored)}` }), hasCode("modifier_invalid"), `${modifier} remains runtime-only, not a new authored contract`);
+  }
+  const validated = await validateRuntimePackage(fixture);
+  for (const base of validated.variants) for (const hand of ["left", "right"]) {
+    const handModifier = `one_handed_${hand}`;
+    const oneShot = await composeRuntimeVariant(base, ["seated", handModifier, "mirror"], validated.packageId);
+    for (const stages of [[["mirror"], ["seated", handModifier]], [["mirror"], [handModifier], ["seated", "mirror"]], [[handModifier], ["seated"], ["mirror", handModifier]]]) {
+      let nested = base;
+      for (const modifiers of stages) nested = await composeRuntimeVariant(nested, modifiers, validated.packageId);
+      assert.deepEqual(nested, oneShot, `${base.mode}/${hand}: composite-of-composite equals one-shot sorted union, not repeated mirror/remap`);
+      assert.equal(nested.provenance.baseVariantId, base.variantId, "nested provenance remains rooted in the authored base");
+      assert.equal(await composeRuntimeVariant(nested, ["mirror"], validated.packageId), nested, "repeated modifier is idempotent with exact composite identity");
+    }
+    assert.equal(await composeRuntimeVariant(base, [], validated.packageId), base, "empty composition preserves exact default variant identity");
+  }
+  const instance = createAeroContentRuntime();
+  await instance.loadPackage({ package: fixture, packageHash: `sha256:${hashJson(fixture)}`, assets: [{ path: "song.ogg", bytes: audioBytes }] });
+  const initial = instance.getSnapshot();
+  assert.equal(initial.selectedVariant.chartId, flow.chartId, "accessibility is opt-in; default remains authored Flow");
+  for (const base of initial.variants) {
+    await instance.selectVariant(base.variantId);
+    const defaults = instance.getSnapshot();
+    const defaultBytes = canonical(defaults.resolvedEvents.map((event) => event.authoredBeat));
+    const identities = new Set([base.scoreIdentityHash.value]);
+    for (const modifierIds of [["seated"], ["one_handed_left"], ["one_handed_right"], ["mirror"], ["seated", "one_handed_left"], ["seated", "one_handed_right"], ["mirror", "one_handed_left"], ["mirror", "one_handed_right"], ["mirror", "seated", "one_handed_left"], ["mirror", "seated", "one_handed_right"]]) {
+      await instance.selectVariant(base.variantId, { modifierIds });
+      const selected = instance.getSnapshot();
+      const variant = selected.selectedVariant;
+      assert.equal(variant.ranked, false);
+      assert.equal(variant.localOnly, true);
+      assert.equal(variant.provenance.baseVariantId, base.variantId);
+      assert.deepEqual([...variant.provenance.requestedModifierIds], [...modifierIds].sort());
+      assert.equal(identities.has(variant.scoreIdentityHash.value), false, "each physical-hand/mirror/seated choice has a distinct score identity");
+      identities.add(variant.scoreIdentityHash.value);
+      assert.ok(Object.isFrozen(selected.resolvedEvents));
+      assert.ok(selected.resolvedEvents.length > 0, "accessibility must retain playable targets");
+      for (const event of selected.resolvedEvents) {
+        assert.ok(Object.isFrozen(event) && Object.isFrozen(event.authoredBeat));
+        assert.equal(event.chartId, variant.chartId);
+        assert.equal(event.variantId, variant.variantId);
+        assert.equal(event.centerTimestampMs, event.authoredBeat.start * 500);
+      }
+      const beats = selected.resolvedEvents.map((event) => event.authoredBeat);
+      const hand = modifierIds.includes("one_handed_left") ? "left" : modifierIds.includes("one_handed_right") ? "right" : null;
+      if (modifierIds.includes("seated") || hand) {
+        assert.ok(beats.every((beat) => !["bomb", "obstacle", "squat", "weave_left", "weave_right", "knee_left", "knee_right"].includes(beat.type)), "accessible charts remove avoidance, bombs and knees");
+      }
+      if (modifierIds.includes("seated")) {
+        for (const beat of beats) {
+          for (const cell of [beat.placement, beat.startPlacement, beat.endPlacement, beat.tailPlacement, beat.spatialTarget?.targetCell, beat.guardTarget?.leftCell, beat.guardTarget?.rightCell].filter((value) => value !== undefined)) assert.ok([5, 6].includes(cell), "seated targets remain in middle-row inner cells");
+          if (beat.spatialTarget) assert.ok(beat.spatialTarget.acceptedSubcells.every((cell) => [18, 19, 20, 21, 26, 27, 28, 29].includes(cell)), "seated accepted subcells stay inside cells 5/6");
+        }
+      }
+      if (hand) {
+        assert.ok(beats.every((beat) => !["guard", "arc", "burst"].includes(beat.type)), "one hand drops guards and sustained Flow patterns");
+        for (const beat of beats) {
+          if (base.mode === "flow") {
+            assert.equal(beat.hand, hand, "mirror must not reverse the final selected physical hand");
+            assert.equal(beat.placement % 4, hand === "left" ? 1 : 2);
+          } else {
+            assert.ok(beat.type.endsWith(`_${hand}`), "punch side follows selected physical hand");
+            assert.equal(beat.spatialTarget.targetCell % 4, hand === "left" ? 1 : 2);
+          }
+        }
+        for (let index = 1; index < selected.resolvedEvents.length; index += 1) assert.ok(selected.resolvedEvents[index].centerTimestampMs - selected.resolvedEvents[index - 1].centerTimestampMs >= 400);
+      }
+      if (modifierIds.length === 1 && modifierIds[0] === "mirror") {
+        const reflect = (cell, width) => Math.floor(cell / width) * width + width - 1 - cell % width;
+        const directions = [0, 1, 3, 2, 5, 4, 7, 6, 8];
+        beats.forEach((beat, index) => {
+          const original = defaults.resolvedEvents[index].authoredBeat;
+          assert.equal(beat.start, original.start);
+          assert.equal(beat.type, original.type.replace(/_(left|right)$/u, (side) => side === "_left" ? "_right" : "_left"));
+          if (original.angleOffset !== undefined) assert.equal(beat.angleOffset, original.angleOffset === 0 ? 0 : -original.angleOffset);
+          if (original.checkpoint?.noseSafeCells) assert.deepEqual([...beat.checkpoint.noseSafeCells].sort((a, b) => a - b), original.checkpoint.noseSafeCells.map((cell) => reflect(cell, 4)).sort((a, b) => a - b));
+          for (const key of ["placement", "startPlacement", "endPlacement", "tailPlacement"]) if (original[key] !== undefined) assert.equal(beat[key], reflect(original[key], 4));
+          for (const key of ["direction", "startDirection", "endDirection"]) if (original[key] !== undefined) assert.equal(beat[key], directions[original[key]]);
+          if (original.hand) assert.equal(beat.hand, original.hand === "left" ? "right" : "left");
+          if (original.spatialTarget) {
+            assert.equal(beat.spatialTarget.targetCell, reflect(original.spatialTarget.targetCell, 4));
+            if (original.spatialTarget.sourceCell !== undefined) assert.equal(beat.spatialTarget.sourceCell, reflect(original.spatialTarget.sourceCell, 4));
+            if (original.spatialTarget.entryDirection !== undefined) assert.equal(beat.spatialTarget.entryDirection, original.spatialTarget.entryDirection.replace(/left|right/gu, (side) => side === "left" ? "right" : "left"));
+            assert.deepEqual([...beat.spatialTarget.acceptedSubcells].sort((a, b) => a - b), original.spatialTarget.acceptedSubcells.map((cell) => reflect(cell, 8)).sort((a, b) => a - b));
+            assert.equal(beat.type, original.type.replace(/left|right/gu, (side) => side === "left" ? "right" : "left"));
+          }
+          if (original.guardTarget) assert.deepEqual([beat.guardTarget.leftCell, beat.guardTarget.rightCell], [reflect(original.guardTarget.rightCell, 4), reflect(original.guardTarget.leftCell, 4)]);
+          for (const key of ["sourceGeometry", "gameplayGeometry"]) if (original[key]) assert.equal(beat[key].x, 4 - original[key].x - original[key].width);
+          for (const key of ["gridMask", "blockedCells"]) if (original[key]) assert.deepEqual([...beat[key]].sort((a, b) => a - b), original[key].map((cell) => reflect(cell, 4)).sort((a, b) => a - b));
+        });
+      }
+      await instance.selectVariant(base.variantId, { modifierIds: [...modifierIds].reverse().concat(modifierIds[0]) });
+      assert.equal(instance.getSnapshot().selectedVariant.variantId, variant.variantId, "order and duplicates do not change composite identity");
+      assert.equal(instance.getSnapshot().selectedVariant.scoreIdentityHash.value, variant.scoreIdentityHash.value);
+    }
+    const beforeConflict = instance.getSnapshot();
+    await assert.rejects(() => instance.selectVariant(base.variantId, { modifierIds: ["one_handed_left", "one_handed_right"] }), hasCode("modifier_conflict"));
+    assert.equal(instance.getSnapshot(), beforeConflict, "conflicting physical hands fail atomically");
+    await instance.selectVariant(base.variantId);
+    assert.equal(canonical(instance.getSnapshot().resolvedEvents.map((event) => event.authoredBeat)), defaultBytes, "default authored bytes survive all transforms");
+    assert.equal(instance.getSnapshot().selectedVariant.scoreIdentityHash.value, base.scoreIdentityHash.value);
+    instance.getSnapshot().resolvedEvents.forEach((event, index) => assert.equal(event.authoredBeat, defaults.resolvedEvents[index].authoredBeat, "default immutable beat identity is preserved"));
+  }
+  assert.equal(canonical(fixture), originalBytes, "runtime choices never rewrite hash-bound package bytes");
+  instance.destroy();
+
+  const kneeInstance = createAeroContentRuntime();
+  await kneeInstance.loadPackage({ package: paired, assets: [{ path: "song.ogg", bytes: audioBytes }] });
+  await kneeInstance.selectVariant(kneeChart.chartId, { modifierIds: ["seated"] });
+  assert.equal(kneeInstance.getSnapshot().resolvedEvents.some((event) => event.authoredBeat.type.startsWith("knee_")), false, "seated removes real knee-chart demands");
+  kneeInstance.destroy();
+
+  for (const segmented of [false, true]) {
+    const dense = structuredClone(basePackage);
+    const starts = segmented ? [1, 1, 1.5, 2, 2.5, 3, 3.5, 4] : [0, 0, 0.2, 0.8, 1, 1.6, 2.4];
+    const expectedStarts = segmented ? [1, 2, 3.5, 4] : [0, 0.8, 1.6, 2.4];
+    if (segmented) dense.song.timing = { anchorMs: 250, tempoSegments: [{ startBeat: 0, bpm: 120 }, { startBeat: 2, bpm: 240 }, { startBeat: 3, bpm: 60 }], stopSegments: [{ startBeat: 2, durationMs: 200 }], timeSignatureSegments: [{ startBeat: 0, numerator: 4, denominator: 4 }] };
+    const denseFlow = dense.charts.find((chart) => chart.mode === "flow");
+    denseFlow.beats = starts.map((start, index) => ({ start, type: "note", hand: index % 2 ? "left" : "right", placement: index % 12, requiresDirection: true, direction: index % 8, angleOffset: 0 }));
+    // Reverse the simultaneous pair so canonical tie-breaking cannot accidentally
+    // pass by preserving caller array order.
+    [denseFlow.beats[0], denseFlow.beats[1]] = [denseFlow.beats[1], denseFlow.beats[0]];
+    rehashFlow(dense);
+    const denseBoxing = dense.charts.find((chart) => chart.mode === "boxing");
+    const punches = boxingFixtureBeats("dense").filter((beat) => beat.spatialTarget);
+    denseBoxing.beats = starts.map((start, index) => ({ ...structuredClone(punches[index % punches.length]), start, eventId: `dense-${index}`, sourceEventIds: [`dense-source-${index}`] }));
+    [denseBoxing.beats[0], denseBoxing.beats[1]] = [denseBoxing.beats[1], denseBoxing.beats[0]];
+    denseBoxing.prototype.contentHash = `sha256:${hashJson({ beats: denseBoxing.beats, sourceHash: denseBoxing.prototype.sourceHash, rulesetId: denseBoxing.prototype.rulesetId })}`;
+    const denseRuntime = createAeroContentRuntime();
+    await denseRuntime.loadPackage({ package: dense, packageHash: `sha256:${hashJson(dense)}`, assets: [{ path: "song.ogg", bytes: audioBytes }] });
+    for (const base of denseRuntime.getSnapshot().variants) for (const hand of ["left", "right"]) {
+      await denseRuntime.selectVariant(base.variantId, { modifierIds: [`one_handed_${hand}`] });
+      const events = denseRuntime.getSnapshot().resolvedEvents;
+      assert.deepEqual(events.map((event) => event.authoredBeat.start), expectedStarts, `${base.mode}/${hand}: thinning uses ${segmented ? "anchor, tempo segments and stops" : "exact 400ms inclusive boundary"}`);
+      if (base.mode === "boxing") {
+        assert.equal(events[0].eventId, "dense-0", "first canonical simultaneous event wins");
+        assert.deepEqual([...events[0].authoredBeat.sourceEventIds], ["dense-source-0", "dense-source-1"], "simultaneous Boxing lineage is a sorted union rather than silently lost");
+      } else assert.equal(events[0].authoredBeat.direction, 0, "first canonical simultaneous Flow note wins");
+      for (let index = 1; index < events.length; index += 1) assert.ok(events[index].centerTimestampMs - events[index - 1].centerTimestampMs >= 400);
+    }
+    denseRuntime.destroy();
+  }
+
+  // Valid no-source sentinel plus enough simultaneous lineage to exceed the
+  // authored 64-ID limit after union, without widening any package schema.
+  const bounded = structuredClone(basePackage);
+  const boundedBoxing = bounded.charts.find((chart) => chart.mode === "boxing");
+  const boundedPunch = boxingFixtureBeats("bounded").find((beat) => beat.spatialTarget);
+  boundedBoxing.beats = Array.from({ length: 70 }, (_, index) => {
+    const suffix = String(index).padStart(3, "0");
+    return { ...structuredClone(boundedPunch), start: 1, eventId: `bounded-${suffix}`, sourceEventIds: [`bounded-source-${suffix}`], spatialTarget: { targetCell: 5, acceptedSubcells: [18, 19, 26, 27], sourceCell: -1 } };
+  }).reverse();
+  boundedBoxing.prototype.contentHash = `sha256:${hashJson({ beats: boundedBoxing.beats, sourceHash: boundedBoxing.prototype.sourceHash, rulesetId: boundedBoxing.prototype.rulesetId })}`;
+  const boundedBytes = canonical(bounded);
+  const boundedRuntime = createAeroContentRuntime();
+  await boundedRuntime.loadPackage({ package: bounded, packageHash: `sha256:${hashJson(bounded)}`, assets: [{ path: "song.ogg", bytes: audioBytes }] });
+  for (const modifierIds of [["mirror"], ["seated"], ["one_handed_left"], ["one_handed_right"], ["mirror", "one_handed_left"], ["mirror", "one_handed_right"], ["mirror", "seated", "one_handed_left"], ["mirror", "seated", "one_handed_right"]]) {
+    await boundedRuntime.selectVariant(boundedBoxing.chartId, { modifierIds });
+    const events = boundedRuntime.getSnapshot().resolvedEvents;
+    assert.ok(events.length > 0);
+    assert.ok(events.every((event) => event.authoredBeat.spatialTarget.sourceCell === -1), "mirror/remap preserves the no-source sentinel exactly rather than inventing a source cell");
+    if (modifierIds.some((id) => id.startsWith("one_handed_"))) {
+      assert.equal(events.length, 1, "70 simultaneous demands resolve to one canonical one-hand target");
+      assert.equal(events[0].eventId, "bounded-000");
+      assert.deepEqual([...events[0].authoredBeat.sourceEventIds], Array.from({ length: 64 }, (_, index) => `bounded-source-${String(index).padStart(3, "0")}`), "merged lineage is unique, sorted and bounded to the authored 64-ID limit");
+    }
+  }
+  await boundedRuntime.selectVariant(boundedBoxing.chartId);
+  assert.equal(boundedRuntime.getSnapshot().resolvedEvents.length, 70, "bounded merge never discards immutable authored targets outside its composite");
+  assert.equal(canonical(bounded), boundedBytes, "sentinel and lineage transforms never rewrite package bytes");
+  boundedRuntime.destroy();
+
+  const held = structuredClone(basePackage);
+  const heldBoxing = held.charts.find((chart) => chart.mode === "boxing");
+  const punch = boxingFixtureBeats("held").find((beat) => beat.spatialTarget);
+  heldBoxing.beats = [3, 3, 4.5, 4.8, 5].map((start, index) => ({ ...structuredClone(punch), start, eventId: `held-${index}`, sourceEventIds: [`held-source-${index}`], ...(index < 2 ? { end: index === 0 ? 4 : 4.2 } : {}) }));
+  heldBoxing.prototype.contentHash = `sha256:${hashJson({ beats: heldBoxing.beats, sourceHash: heldBoxing.prototype.sourceHash, rulesetId: heldBoxing.prototype.rulesetId })}`;
+  const heldRuntime = createAeroContentRuntime();
+  await heldRuntime.loadPackage({ package: held, assets: [{ path: "song.ogg", bytes: audioBytes }] });
+  for (const hand of ["left", "right"]) {
+    await heldRuntime.selectVariant(heldBoxing.chartId, { modifierIds: [`one_handed_${hand}`] });
+    const events = heldRuntime.getSnapshot().resolvedEvents;
+    assert.deepEqual(events.map((event) => event.authoredBeat.start), [3, 5], "next one-hand demand waits until longest merged interval end plus 400ms, inclusively");
+    assert.equal(events[0].authoredBeat.end, 4.2);
+    assert.equal(events[0].intervalEndTimestampMs, 2100);
+    assert.deepEqual([...events[0].authoredBeat.sourceEventIds], ["held-source-0", "held-source-1"]);
+    assert.equal(events[1].centerTimestampMs - events[0].intervalEndTimestampMs, 400);
+  }
+  heldRuntime.destroy();
+
+  for (const futureActive of [false, true]) {
+    const seam = structuredClone(basePackage);
+    const seamFlow = seam.charts.find((chart) => chart.mode === "flow");
+    const starts = futureActive ? [1, 4.4, 5, 5.8, 6.6] : [1, 4, 5, 7.8, 8.6];
+    seamFlow.beats = starts.map((start) => ({ start, type: "note", hand: "left", placement: 5, requiresDirection: false, angleOffset: 0 }));
+    if (!futureActive) seamFlow.beats.splice(1, 0, { start: 3, end: 7, type: "arc", hand: "left", startPlacement: 5, endPlacement: 6, startDirection: 0, endDirection: 0, headCurveMultiplier: 1, tailCurveMultiplier: 1, midAnchorMode: 0 });
+    rehashFlow(seam);
+    const seamRuntime = createAeroContentRuntime();
+    await seamRuntime.loadPackage({ package: seam, assets: [{ path: "song.ogg", bytes: audioBytes }] });
+    const before = seamRuntime.getSnapshot();
+    const protectedEvent = before.resolvedEvents.find((event) => futureActive ? event.authoredBeat.start === 5 : event.authoredBeat.type === "arc");
+    assert.ok(protectedEvent);
+    seamRuntime.setPlaybackState({ state: "paused", positionMs: futureActive ? 1000 : 2000, activeEventIds: [protectedEvent.eventId] });
+    await seamRuntime.swapFutureVariant(seamFlow.chartId, { modifierIds: ["one_handed_left"] });
+    const events = seamRuntime.getSnapshot().resolvedEvents;
+    assert.ok(events.includes(protectedEvent), "paused swap preserves exact frozen active/past object even when the derived chart omits it");
+    assert.equal(events[0], before.resolvedEvents[0], "paused swap retains past target identity");
+    assert.deepEqual(events.map((event) => event.authoredBeat.start), futureActive ? [1, 5, 5.8, 6.6] : [1, 3, 7.8, 8.6], futureActive ? "incoming targets respect 400ms recovery both before and after a future active target" : "incoming one-hand notes wait 400ms after a preserved sustained Flow interval crossing the paused seam");
+    assert.equal(events.find((event) => event !== protectedEvent && event.centerTimestampMs > protectedEvent.centerTimestampMs).centerTimestampMs - (protectedEvent.intervalEndTimestampMs ?? protectedEvent.centerTimestampMs), 400, "exact recovery boundary remains playable");
+    seamRuntime.destroy();
+  }
+}
 
 /** @param {string} expected */
 function hasCode(expected) { return (error) => Boolean(error && typeof error === "object" && "code" in error && error.code === expected); }

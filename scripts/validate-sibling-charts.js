@@ -168,6 +168,102 @@ assert.equal(compositeHard.variant.provenance.baseVariantId, "chart-boxing-hard"
 assert.deepEqual([...compositeHard.variant.modifierIds], ["any_punch"]);
 assert.ok(compositeHard.resolvedEvents.every((event) => event.authoredBeat.modifier === "any_punch"));
 
+// --- Accessibility requests survive both preview and live sibling swaps ------
+for (const mode of ["flow", "boxing"]) for (const hand of ["left", "right"]) {
+  const accessible = createAeroContentRuntime();
+  await accessible.loadPackage({ package: easy, packageHash: `sha256:${hashJson(easy)}`, assets: [{ path: "song.ogg", bytes: audioBytes }] });
+  await accessible.loadSiblingPackages([easy, hard]);
+  const modifiers = ["mirror", `one_handed_${hand}`, "seated"];
+  await accessible.selectVariant(`chart-${mode}-easy`, { modifierIds: modifiers });
+  const selected = accessible.getSnapshot();
+  const preview = await accessible.getSiblingChartEvents("Hard");
+  assert.equal(preview.variant.mode, mode);
+  assert.equal(preview.variant.provenance.baseVariantId, `chart-${mode}-hard`);
+  assert.deepEqual([...preview.variant.provenance.requestedModifierIds], modifiers);
+  assert.deepEqual([...preview.variant.modifierIds], modifiers);
+  assert.equal(preview.variant.ranked, false);
+  assert.equal(preview.variant.localOnly, true);
+  assert.notEqual(preview.variant.scoreIdentityHash.value, selected.selectedVariant.scoreIdentityHash.value, "sibling retains its own modified chart identity");
+  assert.ok(preview.resolvedEvents.length > 0);
+  for (const event of preview.resolvedEvents) {
+    assert.ok(Object.isFrozen(event) && Object.isFrozen(event.authoredBeat));
+    assert.equal(event.variantId, preview.variant.variantId);
+    assert.equal(event.chartId, preview.variant.chartId);
+    if (mode === "flow") {
+      assert.equal(event.authoredBeat.hand, hand, "sibling mirror leaves chosen physical hand selected");
+      assert.equal(event.authoredBeat.placement, hand === "left" ? 5 : 6);
+    } else {
+      assert.equal(event.authoredBeat.type, `straight_${hand}`);
+      assert.equal(event.authoredBeat.spatialTarget.targetCell, hand === "left" ? 5 : 6);
+    }
+  }
+  accessible.setPlaybackState({ state: "running", positionMs: 0 });
+  const beforeSwap = accessible.getSnapshot();
+  await accessible.swapSiblingChart("Hard", { switchAtMs: 4000 });
+  const afterSwap = accessible.getSnapshot();
+  assert.equal(afterSwap.selectedVariant.variantId, preview.variant.variantId);
+  assert.deepEqual([...afterSwap.selectedVariant.provenance.requestedModifierIds], modifiers);
+  assert.equal(afterSwap.siblingCharts.activeDifficulty, "Hard");
+  const retained = beforeSwap.resolvedEvents.filter((event) => event.centerTimestampMs < 4000);
+  retained.forEach((event, index) => assert.equal(afterSwap.resolvedEvents[index], event, "accessible pre-switch events retain exact identity"));
+  const incoming = afterSwap.resolvedEvents.filter((event) => event.centerTimestampMs >= 4000);
+  assert.deepEqual(incoming.map((event) => event.centerTimestampMs), preview.resolvedEvents.filter((event) => event.centerTimestampMs >= 4000).map((event) => event.centerTimestampMs));
+  assert.ok(incoming.every((event) => event.variantId === preview.variant.variantId && event.chartId === preview.variant.chartId));
+  for (let index = 1; index < afterSwap.resolvedEvents.length; index += 1) assert.ok(afterSwap.resolvedEvents[index].centerTimestampMs - afterSwap.resolvedEvents[index - 1].centerTimestampMs >= 400);
+  accessible.destroy();
+}
+
+// --- One-hand recovery across a real live difficulty seam -------------------
+for (const mode of ["flow", "boxing"]) for (const gapMs of [100, 400]) {
+  const seamEasy = makeSiblingPackage("Easy");
+  const seamHard = makeSiblingPackage("Hard");
+  for (const [pkg, starts] of [[seamEasy, [(4000 - gapMs) / 500]], [seamHard, [8, 9, 9.8]]]) {
+    const chart = pkg.charts.find((entry) => entry.mode === mode);
+    const template = chart.beats[0];
+    chart.beats = starts.map((start, index) => ({ ...structuredClone(template), start, ...(mode === "boxing" ? { eventId: `seam-${pkg.source.difficulty}-${index}`, sourceEventIds: [`seam-source-${pkg.source.difficulty}-${index}`] } : {}) }));
+    rehashSiblingChart(pkg, mode);
+  }
+  const seamRuntime = createAeroContentRuntime();
+  await seamRuntime.loadPackage({ package: seamEasy, assets: [{ path: "song.ogg", bytes: audioBytes }] });
+  await seamRuntime.loadSiblingPackages([seamEasy, seamHard]);
+  await seamRuntime.selectVariant(`chart-${mode}-easy`, { modifierIds: ["one_handed_left"] });
+  const kept = seamRuntime.getSnapshot().resolvedEvents[0];
+  const preview = await seamRuntime.getSiblingChartEvents("Hard");
+  assert.equal(preview.resolvedEvents[0].centerTimestampMs, 4000, "seam candidate exists before filtering");
+  assert.equal(preview.resolvedEvents[0].centerTimestampMs - kept.centerTimestampMs, gapMs, "fixture has a genuine cross-chart 100ms seam, not only >=500ms intra-chart spacing");
+  seamRuntime.setPlaybackState({ state: "running", positionMs: 0 });
+  await seamRuntime.swapSiblingChart("Hard", { switchAtMs: 4000 });
+  const events = seamRuntime.getSnapshot().resolvedEvents;
+  assert.equal(events[0], kept, "seam filtering never rewrites the held target");
+  assert.deepEqual(events.slice(1).map((event) => event.centerTimestampMs), gapMs < 400 ? [4500, 4900] : [4000, 4500, 4900], `${mode}: sibling seam removes sub-400ms demands but retains the inclusive boundary`);
+  seamRuntime.destroy();
+}
+
+// A preserved Boxing interval may extend past the difficulty switch itself.
+{
+  const seamEasy = makeSiblingPackage("Easy");
+  const seamHard = makeSiblingPackage("Hard");
+  const oldChart = seamEasy.charts.find((chart) => chart.mode === "boxing");
+  oldChart.beats = [{ ...structuredClone(oldChart.beats[0]), start: 7, end: 10 }];
+  rehashSiblingChart(seamEasy, "boxing");
+  const newChart = seamHard.charts.find((chart) => chart.mode === "boxing");
+  const template = newChart.beats[0];
+  newChart.beats = [8, 9, 10, 10.8, 11.6].map((start, index) => ({ ...structuredClone(template), start, eventId: `cross-seam-${index}`, sourceEventIds: [`cross-seam-source-${index}`] }));
+  rehashSiblingChart(seamHard, "boxing");
+  const seamRuntime = createAeroContentRuntime();
+  await seamRuntime.loadPackage({ package: seamEasy, assets: [{ path: "song.ogg", bytes: audioBytes }] });
+  await seamRuntime.loadSiblingPackages([seamEasy, seamHard]);
+  await seamRuntime.selectVariant("chart-boxing-easy", { modifierIds: ["one_handed_right"] });
+  const held = seamRuntime.getSnapshot().resolvedEvents[0];
+  assert.equal(held.intervalEndTimestampMs, 5000);
+  seamRuntime.setPlaybackState({ state: "running", positionMs: 0 });
+  await seamRuntime.swapSiblingChart("Hard", { switchAtMs: 4000 });
+  const events = seamRuntime.getSnapshot().resolvedEvents;
+  assert.equal(events[0], held, "sustained target crossing a sibling seam retains exact frozen identity");
+  assert.deepEqual(events.slice(1).map((event) => event.centerTimestampMs), [5400, 5800], "incoming demands wait until the preserved interval ends plus 400ms");
+  seamRuntime.destroy();
+}
+
 // --- New loads drop the held set ---------------------------------------------
 await runtime.loadPackage({ package: easy, assets: [{ path: "song.ogg", bytes: audioBytes }] });
 assert.equal(runtime.getSnapshot().siblingCharts, null, "every new load clears the sibling set");
@@ -203,6 +299,15 @@ function makeSiblingPackage(difficulty, overrides = {}) {
     presentationSuggestion: null
   };
 }
+/** @param {Record<string, unknown>} pkg @param {string} mode */
+function rehashSiblingChart(pkg, mode) {
+  const chart = pkg.charts.find((entry) => entry.mode === mode);
+  if (mode === "flow") {
+    chart.contentHash = `sha256:${hashJson({ beats: chart.beats, rulesetId: chart.rulesetId, rulesetVariants: chart.rulesetVariants, notePalette: chart.notePalette })}`;
+    pkg.conversionTrace.flow[0].contentHash = chart.contentHash;
+  } else chart.prototype.contentHash = `sha256:${hashJson({ beats: chart.beats, sourceHash: chart.prototype.sourceHash, rulesetId: chart.prototype.rulesetId })}`;
+}
+
 /** @param {number} njs @param {number} offset @param {number} halfJumpDurationBeats @param {number} reactionTimeMs @param {number} jumpDistanceMeters */
 function spawnTimingFor(njs, offset, halfJumpDurationBeats, reactionTimeMs, jumpDistanceMeters) {
   return Object.freeze({ schema: "aerobeat/beatsaber_spawn_timing", version: 1, algorithm: "beatsaber_core_hjd_v1", bpm: 120, noteJumpMovementSpeed: njs, noteJumpStartBeatOffset: offset, maxHalfJumpDistance: 17.999, startHalfJumpDurationBeats: 4, minimumHalfJumpDurationBeats: 0.25, halfJumpDurationBeats, reactionTimeMs, jumpDistanceMeters });
