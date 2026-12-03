@@ -613,7 +613,7 @@ function normalizeLoadOptions(value) {
   return Object.freeze(result);
 }
 /** @param {unknown} value */
-function normalizeModifierSelection(value) { if (!isPlainDataRecord(value)) throw dataError("selection_invalid", "Variant selection must be a plain record"); return normalizeOptionalStringArray(dataProperty(value, "modifierIds"), 12, "modifiers_invalid") ?? Object.freeze([]); }
+function normalizeModifierSelection(value) { if (!isPlainDataRecord(value)) throw dataError("selection_invalid", "Variant selection must be a plain record"); return normalizeOptionalStringArray(dataProperty(value, "modifierIds"), 13, "modifiers_invalid") ?? Object.freeze([]); }
 /** @param {unknown} value */
 function normalizePlaybackState(value) {
   if (!isPlainDataRecord(value)) throw dataError("playback_state_invalid", "Playback state must be a plain record");

@@ -3,7 +3,7 @@
 import { canonicalJson, dataError, isPlainDataRecord } from "./runtime-data.js";
 
 /** Runtime selection only: never use this list to admit authored packages. */
-export const runtimeOnlyModifierIds = Object.freeze(["seated", "one_handed_left", "one_handed_right", "mirror", "speed_slow", "speed_fast"]);
+export const runtimeOnlyModifierIds = Object.freeze(["seated", "one_handed_left", "one_handed_right", "mirror", "speed_slow", "speed_fast", "no_bombs"]);
 
 /** @typedef {Record<string, unknown>} Beat */
 

@@ -948,7 +948,71 @@ for (const crossing of ["reversed_left", "reversed_right", "crossed_flag", "cros
 
 await verifyRuntimeAccessibility();
 await verifyRuntimeIdentityOnlyModifiers();
+await verifyRuntimeHazardChoices();
 console.log("Content runtime unit checks passed.");
+
+async function verifyRuntimeHazardChoices() {
+  const fixture = structuredClone(intervalPackage);
+  fixture.charts.find((chart) => chart.mode === "flow").beats.push({ start: 5, type: "bomb", placement: 6 });
+  rehashFlow(fixture);
+  const originalBytes = canonical(fixture);
+  const validated = await validateRuntimePackage(fixture);
+  const instance = createAeroContentRuntime();
+  await instance.loadPackage({ package: fixture, packageHash: `sha256:${hashJson(fixture)}`, assets: [{ path: "song.ogg", bytes: audioBytes }] });
+  for (const base of validated.variants) {
+    await instance.selectVariant(base.variantId);
+    const defaults = instance.getSnapshot();
+    const originalChart = canonical(base.chart);
+    const choices = base.mode === "flow" ? [["no_obstacles"], ["no_bombs"], ["no_obstacles", "no_bombs"]] : [["no_obstacles"]];
+    const identities = new Set([base.scoreIdentityHash.value]);
+    for (const modifierIds of choices) {
+      const removed = new Set(modifierIds.flatMap((id) => id === "no_bombs" ? ["bomb"] : base.mode === "flow" ? ["obstacle"] : ["squat", "weave_left", "weave_right"]));
+      const expected = defaults.resolvedEvents.filter((event) => !removed.has(event.authoredBeat.type));
+      assert.ok(expected.length < defaults.resolvedEvents.length, "hazard fixture must exercise actual removal");
+      await instance.selectVariant(base.variantId, { modifierIds });
+      const selected = instance.getSnapshot();
+      assert.deepEqual(selected.resolvedEvents.map((event) => event.authoredBeat), expected.map((event) => event.authoredBeat), "only the selected hazard family is removed; punches/guards/notes and other hazards remain exact");
+      assert.deepEqual(selected.resolvedEvents.map((event) => [event.centerTimestampMs, event.intervalEndTimestampMs ?? null]), expected.map((event) => [event.centerTimestampMs, event.intervalEndTimestampMs ?? null]), "hazard choices do not retime surviving targets");
+      assert.equal(selected.selectedVariant.ranked, false);
+      assert.equal(selected.selectedVariant.localOnly, true);
+      assert.deepEqual([...selected.selectedVariant.modifierIds], [...modifierIds].sort());
+      assert.deepEqual([...selected.selectedVariant.provenance.requestedModifierIds], [...modifierIds].sort());
+      assert.equal(identities.has(selected.selectedVariant.scoreIdentityHash.value), false, "each hazard choice partitions score identity");
+      identities.add(selected.selectedVariant.scoreIdentityHash.value);
+      await instance.selectVariant(base.variantId, { modifierIds: [...modifierIds].reverse() });
+      assert.equal(instance.getSnapshot().selectedVariant.variantId, selected.selectedVariant.variantId, "hazard ID ordering is deterministic");
+    }
+    for (const hand of ["left", "right"]) for (const speed of ["speed_slow", "speed_fast"]) {
+      const hazardIds = base.mode === "flow" ? ["no_obstacles", "no_bombs"] : ["no_obstacles"];
+      const rest = ["seated", `one_handed_${hand}`, speed];
+      const all = [...hazardIds, ...rest, "mirror"];
+      const oneShot = await composeRuntimeVariant(base, all, validated.packageId);
+      const mirrored = await composeRuntimeVariant(base, ["mirror"], validated.packageId);
+      const hazards = await composeRuntimeVariant(mirrored, hazardIds, validated.packageId);
+      const nested = await composeRuntimeVariant(hazards, rest, validated.packageId);
+      assert.deepEqual(nested, oneShot, `${base.mode}/${hand}/${speed}: staged hazard/accessibility composition reuses the immutable root`);
+      assert.equal(await composeRuntimeVariant(nested, hazardIds, validated.packageId), nested, "repeated hazard modifiers preserve the exact composite");
+    }
+    await instance.selectVariant(base.variantId);
+    const reset = instance.getSnapshot();
+    assert.equal(reset.selectedVariant.scoreIdentityHash.value, defaults.selectedVariant.scoreIdentityHash.value);
+    reset.resolvedEvents.forEach((event, index) => assert.equal(event.authoredBeat, defaults.resolvedEvents[index].authoredBeat, "reset restores exact authored beat objects, including removed hazards"));
+    assert.equal(canonical(base.chart), originalChart, "runtime hazard composition never mutates the validated authored chart");
+    if (base.mode === "boxing") {
+      for (const modifierIds of [["no_bombs"], ["no_bombs", "no_obstacles", "seated", "mirror"]]) {
+        await assert.rejects(() => instance.selectVariant(base.variantId, { modifierIds }), hasCode("modifier_not_applicable"));
+        assert.equal(instance.getSnapshot(), reset, "Flow-only hazard choice rejects atomically for Boxing, even with other modifiers");
+        await assert.rejects(() => composeRuntimeVariant(base, modifierIds, validated.packageId), hasCode("modifier_not_applicable"));
+      }
+    }
+  }
+  const invalidAuthored = structuredClone(fixture);
+  invalidAuthored.charts.find((chart) => chart.mode === "boxing").prototype.modifiers = ["no_bombs"];
+  await assert.rejects(() => validateRuntimePackage(invalidAuthored, { declaredPackageHash: `sha256:${hashJson(invalidAuthored)}` }), hasCode("modifier_invalid"), "No Bombs is runtime-only, never an authored package/import modifier");
+  assert.equal(canonical(fixture), originalBytes, "source package bytes and hashes remain unchanged");
+  instance.destroy();
+}
+
 
 async function verifyRuntimeIdentityOnlyModifiers() {
   const instance = createAeroContentRuntime();

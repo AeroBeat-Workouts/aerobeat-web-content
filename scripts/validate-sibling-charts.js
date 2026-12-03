@@ -183,6 +183,19 @@ for (const mode of ["flow", "boxing"]) for (const speed of ["speed_slow", "speed
   assert.deepEqual(preview.resolvedEvents.map((event) => [event.centerTimestampMs, event.authoredBeat]), baseline.resolvedEvents.map((event) => [event.centerTimestampMs, event.authoredBeat]), "sibling identity-only selections preserve chart timing and targets");
 }
 
+// Runtime-only hazard IDs are retained when selecting another difficulty.
+for (const [mode, modifierIds] of [["flow", ["no_bombs"]], ["flow", ["no_bombs", "no_obstacles"]], ["boxing", ["no_obstacles"]]]) {
+  await compositeRuntime.selectVariant(`chart-${mode}-easy`);
+  const baseline = await compositeRuntime.getSiblingChartEvents("Hard");
+  await compositeRuntime.selectVariant(`chart-${mode}-easy`, { modifierIds });
+  const preview = await compositeRuntime.getSiblingChartEvents("Hard");
+  assert.deepEqual([...preview.variant.modifierIds], modifierIds);
+  assert.deepEqual([...preview.variant.provenance.requestedModifierIds], modifierIds);
+  assert.equal(preview.variant.ranked, false);
+  assert.equal(preview.variant.localOnly, true);
+  assert.deepEqual(preview.resolvedEvents.map((event) => [event.centerTimestampMs, event.authoredBeat]), baseline.resolvedEvents.map((event) => [event.centerTimestampMs, event.authoredBeat]), "sibling charts without the selected hazard keep all original notes/punches and timing");
+}
+
 // --- Accessibility requests survive both preview and live sibling swaps ------
 for (const mode of ["flow", "boxing"]) for (const hand of ["left", "right"]) {
   const accessible = createAeroContentRuntime();

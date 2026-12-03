@@ -230,6 +230,7 @@ export async function composeRuntimeVariant(base, requestedModifiers, packageId)
   if (modifiers.includes("no_obstacles") && modifiers.includes("obstacle_visual_only")) throw dataError("modifier_conflict", "Obstacle accessibility modes are mutually exclusive");
   if (modifiers.includes("one_handed_left") && modifiers.includes("one_handed_right")) throw dataError("modifier_conflict", "Choose exactly one physical hand");
   if (modifiers.includes("speed_slow") && modifiers.includes("speed_fast")) throw dataError("modifier_conflict", "Choose exactly one playback speed");
+  if (base.mode !== "flow" && modifiers.includes("no_bombs")) throw dataError("modifier_not_applicable", "No Bombs is available only for Flow");
   if (modifiers.every((entry, index) => entry === base.modifierIds[index]) && modifiers.length === base.modifierIds.length) return base;
   const root = compositeRoots.get(base);
   if (root) {
@@ -240,7 +241,8 @@ export async function composeRuntimeVariant(base, requestedModifiers, packageId)
   let beats = /** @type {Record<string, unknown>[]} */ (requireArray(chartCopy.beats, "chart_beats_invalid").map((beat) => /** @type {Record<string, unknown>} */ (cloneMutable(beat))));
   if (modifiers.includes("no_squats")) beats = beats.filter((beat) => beat.type !== "squat");
   if (modifiers.includes("no_weaves")) beats = beats.filter((beat) => beat.type !== "weave_left" && beat.type !== "weave_right");
-  if (base.mode === "flow" && modifiers.includes("no_obstacles")) beats = beats.filter((beat) => beat.type !== "obstacle");
+  if (modifiers.includes("no_obstacles")) beats = beats.filter((beat) => base.mode === "flow" ? beat.type !== "obstacle" : !["squat", "weave_left", "weave_right"].includes(String(beat.type)));
+  if (modifiers.includes("no_bombs")) beats = beats.filter((beat) => beat.type !== "bomb");
   for (const beat of beats) {
     const type = String(beat.type ?? "");
     if (/^(straight|hook|uppercut)_/u.test(type)) {
