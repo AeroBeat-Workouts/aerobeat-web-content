@@ -84,6 +84,10 @@ export function createAeroContentRuntime(options = {}) {
   let backgroundSnapshot = fallbackBackground();
   /** @type {SiblingSet | null} Same-song sibling difficulty charts held for live swaps. */
   let siblingSet = null;
+  // One owned NEXT family; never enters live state until explicit activation.
+  let nextFamily = null;
+  let familySequence = 0;
+  const preparedTimelines = new WeakMap();
   let snapshot = makeSnapshot("idle", null);
 
   const serviceValue = {
@@ -199,33 +203,7 @@ export function createAeroContentRuntime(options = {}) {
           checkGeneration(localGeneration);
           validatedList.push(validated);
         }
-        const loadedHash = String(dataProperty(/** @type {DataRecord} */ (packageHash), "value"));
-        if (!validatedList.some((entry) => entry.packageId === packageId && entry.packageHash.value === loadedHash)) throw dataError("sibling_loaded_package_missing", "Sibling packages must include the currently loaded package");
-        const loadedSource = /** @type {DataRecord} */ (loadedPackage.source);
-        const loadedSong = /** @type {DataRecord} */ (loadedPackage.song);
-        const loadedTiming = canonicalJson(loadedSong.timing);
-        /** @type {unknown} */
-        let declaredAudioHash;
-        /** @type {Map<string, SiblingChart>} */
-        const charts = new Map();
-        for (const entry of validatedList) {
-          const source = /** @type {DataRecord} */ (entry.source);
-          if (entry.package.songId !== loadedPackage.songId || source.provider !== loadedSource.provider || source.sourceId !== loadedSource.sourceId || source.sourceVersionHash !== loadedSource.sourceVersionHash) throw dataError("sibling_song_mismatch", "Sibling packages must share the loaded song and source identity");
-          // durationSec is not compared: bsgen derives it per chart (real siblings differ by a second or two).
-          if (canonicalJson(entry.song.timing) !== loadedTiming) throw dataError("sibling_timing_mismatch", "Sibling packages must share identical song timing");
-          const audioHash = isPlainDataRecord(entry.song.audio) ? entry.song.audio.contentHash : undefined;
-          if (audioHash !== undefined) {
-            if (declaredAudioHash !== undefined && audioHash !== declaredAudioHash) throw dataError("sibling_song_mismatch", "Sibling packages must declare the same song audio");
-            declaredAudioHash = audioHash;
-          }
-          const difficulty = String(source.difficulty);
-          if (charts.has(difficulty)) throw dataError("sibling_difficulty_duplicate", `Sibling difficulty ${difficulty} is declared more than once`);
-          charts.set(difficulty, { difficulty, packageId: entry.packageId, packageHash: entry.packageHash, variants: entry.variants, beatToTimelineMs: entry.beatToTimelineMs, composed: new Map() });
-        }
-        const startDifficulty = String(loadedSource.difficulty);
-        // Re-holding the same song keeps a live-swapped difficulty current.
-        const activeDifficulty = previous && previous.songId === loadedPackage.songId && charts.has(previous.activeDifficulty) ? previous.activeDifficulty : startDifficulty;
-        siblingSet = { songId: String(loadedPackage.songId), activeDifficulty, startDifficulty, charts };
+        siblingSet = validatedSiblingSet(validatedList, loadedPackage, packageId, packageHash, previous);
         publish();
         return snapshot.siblingCharts;
       } catch (cause) {
@@ -245,7 +223,7 @@ export function createAeroContentRuntime(options = {}) {
       const localGeneration = generation;
       const sibling = requireSibling(difficulty);
       const variant = await siblingVariantFor(sibling, localGeneration);
-      return Object.freeze({ difficulty: sibling.difficulty, packageId: sibling.packageId, variant: publicVariant(variant), resolvedEvents: timelineFor(variant, sibling.beatToTimelineMs) });
+      return Object.freeze({ difficulty: sibling.difficulty, packageId: sibling.packageId, variant: publicVariant(variant), resolvedEvents: preparedTimelineFor(variant, sibling.beatToTimelineMs) });
     },
     /**
      * Live difficulty swap at `switchAtMs`: events before it are retained exactly;
@@ -405,7 +383,7 @@ export function createAeroContentRuntime(options = {}) {
     },
     destroy() {
       if (destroyed) return;
-      destroyed = true; generation += 1; activeAbort.abort(); clearLoaded(); sourceSnapshot = null; reloadLoader = null; reloadOptions = {}; listeners.clear();
+      destroyed = true; generation += 1; nextFamily = null; familySequence += 1; activeAbort.abort(); clearLoaded(); sourceSnapshot = null; reloadLoader = null; reloadOptions = {}; listeners.clear();
       snapshot = makeSnapshot("destroyed", Object.freeze({ code: "service_destroyed", message: "Content runtime is destroyed" }));
     }
   };
@@ -427,33 +405,79 @@ export function createAeroContentRuntime(options = {}) {
     writable: false,
     value: Object.freeze((/** @type {number} */ expectedGeneration) => !destroyed && snapshot.state === "ready" && expectedGeneration === generation && loadedPackage && spawnTiming ? spawnTiming : null)
   });
+  Object.defineProperty(serviceValue, Symbol.for("aerobeat.web-content.internal-next-package-family"), {
+    value: Object.freeze({
+      async prepare(inputs, options = {}) {
+        assertOpen();
+        const sequence = ++familySequence, expectedGeneration = generation;
+        nextFamily = null;
+        const check = () => { checkCurrent(expectedGeneration, options.signal ?? activeAbort.signal); if (sequence !== familySequence || options.signal?.aborted) throw dataError("operation_aborted", "Next package preparation was cancelled"); };
+        if (!Array.isArray(inputs) || inputs.length < 1 || inputs.length > 8) throw dataError("sibling_inputs_invalid", "Sibling packages must be an array of 1 to 8 packages");
+        const records = [];
+        for (const input of inputs) {
+          check(); await options.checkpoint?.(); check();
+          const wrapper = isPlainDataRecord(input) && Object.hasOwn(input, "package") ? input : { package: input };
+          const raw = { package: dataProperty(wrapper, "package"), packageHash: dataProperty(wrapper, "packageHash"), assets: dataProperty(wrapper, "assets") };
+          const packageResult = await validateRuntimePackage(raw.package, { declaredPackageHash: raw.packageHash ?? null, supportedRulesetIds: runtimeOptions.supportedRulesetIds, supportedRecipeIds: runtimeOptions.supportedRecipeIds });
+          check();
+          const handle = dataProperty(wrapper, "handle");
+          if (handle !== undefined && !isPersistenceHandle(handle)) throw dataError("persistence_handle_invalid", "Persistence handle does not satisfy the public contract");
+          records.push({ raw, packageResult, handle: handle === undefined ? null : cloneFrozenData(handle) });
+        }
+        const first = records[0].packageResult;
+        const family = validatedSiblingSet(records.map((entry) => entry.packageResult), first.package, first.packageId, first.packageHash, null);
+        // Audio/asset loading and all hash/audio binding checks are the normal load path.
+        const prepared = await prepareContent(records[0].raw, options, check, first);
+        check();
+        for (const record of records) {
+          verifyPackageAudio(record.packageResult.song, prepared.loadedAssets); delete record.raw;
+          for (const variant of record.packageResult.variants) { check(); await options.checkpoint?.(); check(); preparedTimelines.set(variant, timelineFor(variant, record.packageResult.beatToTimelineMs)); }
+        }
+        const token = Object.freeze({});
+        nextFamily = { token, records, family, loadedAssets: prepared.loadedAssets, generation, sequence, signal: options.signal };
+        return token;
+      },
+      async activate(token, id, options = {}) {
+        const family = requireNextFamily(token);
+        if (playbackState === "running" || playbackState === "paused") throw dataError("next_package_playing", "End current playback before activating the next package");
+        const record = family.records.find((entry) => entry.packageResult.packageId === id);
+        if (!record) throw dataError("sibling_loaded_package_missing", "Requested package is not in the validated family");
+        const prepared = { packageResult: record.packageResult, loadedAssets: family.loadedAssets, songSuggestion: presentationSuggestion(record.packageResult.package) };
+        const loader = async () => ({ package: record.packageResult.package, packageHash: record.packageResult.packageHash, assets: family.loadedAssets.map((asset) => ({ path: asset.path, kind: asset.kind, hash: asset.hash, bytes: asset.bytes, critical: asset.critical })) });
+        const source = record.handle ? Object.freeze({ kind: "persistence_handle", id: `${record.handle.namespace}:${record.handle.key}`, handle: record.handle }) : Object.freeze({ kind: "direct", id });
+        const result = await startLoad(loader, source, normalizeLoadOptions(options), prepared);
+        family.generation = generation;
+        return result;
+      },
+      activateSiblings(token) {
+        assertReady(); const family = requireNextFamily(token);
+        const record = family.records.find((entry) => entry.packageResult.package === loadedPackage && entry.packageResult.packageHash.value === packageHash?.value);
+        if (!record) throw dataError("sibling_loaded_package_missing", "Sibling packages must include the currently loaded package");
+        const difficulty = String(record.packageResult.source.difficulty);
+        siblingSet = { ...family.family, charts: new Map(family.family.charts), startDifficulty: difficulty, activeDifficulty: difficulty };
+        publish(); return snapshot.siblingCharts;
+      },
+      clear() { nextFamily = null; familySequence += 1; }
+    })
+  });
   const service = Object.freeze(serviceValue);
   return service;
 
   /** @param {() => Promise<unknown>} loader @param {DataRecord} publicSource @param {RuntimeLoadOptions} loadOptions */
-  async function startLoad(loader, publicSource, loadOptions) {
+  async function startLoad(loader, publicSource, loadOptions, prepared = null) {
     assertOpen();
+    if (!prepared) { nextFamily = null; familySequence += 1; }
     activeAbort.abort(); activeAbort = new AbortController(); const localAbort = activeAbort; const localGeneration = ++generation;
     const externalAbort = () => localAbort.abort(); loadOptions.signal?.addEventListener("abort", externalAbort, { once: true });
     clearLoaded(); reloadLoader = null; reloadOptions = {}; sourceSnapshot = publicSource; snapshot = makeSnapshot("loading", null); notifyAll();
     try {
       const raw = await raceAbort(loader(), localAbort.signal); checkCurrent(localGeneration, localAbort.signal);
-      if (!isPlainDataRecord(raw)) throw dataError("content_source_invalid", "Content source loader returned an invalid record");
-      const packageValue = raw.package;
-      const packageAudio = audioDeclaration(packageValue);
-      let declarations = Array.isArray(raw.assets) ? raw.assets.map((entry) => enrichAssetHash(entry, packageAudio)) : [];
-      const songSuggestion = presentationSuggestion(packageValue);
-      const suggestedBackground = backgroundFromSuggestion(songSuggestion);
-      if (suggestedBackground?.url && !declarations.some((entry) => isPlainDataRecord(entry) && entry.url === suggestedBackground.url)) declarations.push({ path: pathFromUrl(suggestedBackground.url), kind: "background", url: suggestedBackground.url, hash: suggestedBackground.hash, critical: false });
-      const packageResult = await validateRuntimePackage(packageValue, { declaredPackageHash: raw.packageHash ?? null, supportedRulesetIds: runtimeOptions.supportedRulesetIds, supportedRecipeIds: runtimeOptions.supportedRecipeIds });
+      const { packageResult, loadedAssets, songSuggestion } = prepared ?? await prepareContent(raw, { ...loadOptions, signal: localAbort.signal }, () => checkCurrent(localGeneration, localAbort.signal));
       checkCurrent(localGeneration, localAbort.signal);
-      const loadedAssets = await loadPackageAssets(declarations, { fetch: runtimeOptions.fetch, baseUrl: typeof raw.baseUrl === "string" ? raw.baseUrl : loadOptions.baseUrl, signal: localAbort.signal, timeoutMs: runtimeOptions.timeoutMs, maximumAssetBytes: runtimeOptions.maximumAssetBytes });
-      checkCurrent(localGeneration, localAbort.signal);
-      verifyPackageAudio(packageResult.song, loadedAssets);
       loadedPackage = packageResult.package; loadedBeatToTimelineMs = packageResult.beatToTimelineMs; spawnTiming = packageResult.spawnTiming; packageId = packageResult.packageId; packageHash = packageResult.packageHash; contentLineage = publicContentLineage(packageResult.source); assets = loadedAssets;
       variantById = new Map(packageResult.variants.map((variant) => [variant.variantId, variant])); composedVariants.clear();
       selectedVariant = packageResult.variants.find((variant) => variant.mode === "flow") ?? packageResult.variants[0] ?? null;
-      setResolvedEvents(selectedVariant ? timelineFor(selectedVariant, requireTimingMapper()) : Object.freeze([]), selectedVariant);
+      setResolvedEvents(selectedVariant ? preparedTimelineFor(selectedVariant, requireTimingMapper()) : Object.freeze([]), selectedVariant);
       playbackState = "idle"; playbackPositionMs = 0; judgedEventIds.clear(); activeEventIds.clear();
       themeSnapshot = resolveTheme(songSuggestion, loadOptions);
       backgroundSnapshot = resolveBackground(songSuggestion, loadOptions, loadedAssets);
@@ -465,6 +489,33 @@ export function createAeroContentRuntime(options = {}) {
       if (localGeneration !== generation || localAbort.signal.aborted) throw dataError("operation_aborted", "Content load was cancelled");
       clearLoaded(); const failure = publicError(cause); snapshot = makeSnapshot("error", failure); notifyAll(); throw cause;
     } finally { loadOptions.signal?.removeEventListener("abort", externalAbort); }
+  }
+
+  function preparedTimelineFor(variant, mapper) {
+    return preparedTimelines.get(variant) ?? timelineFor(variant, mapper);
+  }
+
+  function requireNextFamily(token) {
+    assertOpen();
+    const family = nextFamily;
+    if (!family || family.token !== token || family.generation !== generation || family.sequence !== familySequence || family.signal?.aborted) throw dataError("operation_aborted", "Next package family is stale");
+    return family;
+  }
+
+  // Shared with ordinary loading: a cached record is only an owned result of these exact checks.
+  async function prepareContent(raw, loadOptions, check, validated = null) {
+    if (!isPlainDataRecord(raw)) throw dataError("content_source_invalid", "Content source loader returned an invalid record");
+    const packageValue = raw.package;
+    const packageAudio = audioDeclaration(packageValue);
+    const declarations = Array.isArray(raw.assets) ? raw.assets.map((entry) => enrichAssetHash(entry, packageAudio)) : [];
+    const packageResult = validated ?? await validateRuntimePackage(packageValue, { declaredPackageHash: raw.packageHash ?? null, supportedRulesetIds: runtimeOptions.supportedRulesetIds, supportedRecipeIds: runtimeOptions.supportedRecipeIds });
+    check();
+    const songSuggestion = presentationSuggestion(packageResult.package);
+    const suggestedBackground = backgroundFromSuggestion(songSuggestion);
+    if (suggestedBackground?.url && !declarations.some((entry) => isPlainDataRecord(entry) && entry.url === suggestedBackground.url)) declarations.push({ path: pathFromUrl(suggestedBackground.url), kind: "background", url: suggestedBackground.url, hash: suggestedBackground.hash, critical: false });
+    const loadedAssets = await loadPackageAssets(declarations, { fetch: runtimeOptions.fetch, baseUrl: typeof raw.baseUrl === "string" ? raw.baseUrl : loadOptions.baseUrl, signal: loadOptions.signal, timeoutMs: runtimeOptions.timeoutMs, maximumAssetBytes: runtimeOptions.maximumAssetBytes });
+    check(); verifyPackageAudio(packageResult.song, loadedAssets);
+    return { packageResult, loadedAssets, songSuggestion };
   }
 
   /** @param {string} variantId @param {readonly string[]} modifiers @param {number} expectedGeneration */
@@ -638,6 +689,39 @@ async function raceAbort(promise, signal) { if (signal.aborted) throw dataError(
 function publicContentLineage(source){const result=Object.create(null);for(const key of Reflect.ownKeys(source)){if(key==="spawnTiming")continue;const descriptor=Object.getOwnPropertyDescriptor(source,key);if(typeof key==="string"&&descriptor&&"value" in descriptor&&descriptor.enumerable)result[key]=descriptor.value;}return Object.freeze(result);}
 /** @param {RuntimeVariant} variant */
 function publicVariant(variant) { return Object.freeze({ variantId: variant.variantId, chartId: variant.chartId, mode: variant.mode, rulesetId: variant.rulesetId, recipeId: variant.recipeId, modifierIds: variant.modifierIds, ranked: variant.ranked, localOnly: variant.localOnly, mapHash: variant.mapHash, scoreIdentityHash: variant.scoreIdentityHash, provenance: variant.provenance }); }
+/**
+ * Same family checks for ordinary loading and private staging.
+ * @param {ReadonlyArray<Awaited<ReturnType<typeof validateRuntimePackage>>>} validatedList
+ * @param {DataRecord} anchor @param {string | null} anchorId
+ * @param {Readonly<Record<string, unknown>> | null} anchorHash @param {SiblingSet | null} previous
+ * @returns {SiblingSet}
+ */
+function validatedSiblingSet(validatedList, anchor, anchorId, anchorHash, previous) {
+  const loadedHash = String(dataProperty(anchorHash, "value"));
+  if (!validatedList.some((entry) => entry.packageId === anchorId && entry.packageHash.value === loadedHash)) throw dataError("sibling_loaded_package_missing", "Sibling packages must include the currently loaded package");
+  const loadedSource = anchor.source;
+  const loadedTiming = canonicalJson(anchor.song.timing);
+  let declaredAudioHash;
+  const charts = new Map();
+  for (const entry of validatedList) {
+    const source = entry.source;
+    if (entry.package.songId !== anchor.songId || source.provider !== loadedSource.provider || source.sourceId !== loadedSource.sourceId || source.sourceVersionHash !== loadedSource.sourceVersionHash) throw dataError("sibling_song_mismatch", "Sibling packages must share the loaded song and source identity");
+    // durationSec is chart-specific, as in the ordinary sibling loader.
+    if (canonicalJson(entry.song.timing) !== loadedTiming) throw dataError("sibling_timing_mismatch", "Sibling packages must share identical song timing");
+    const audioHash = isPlainDataRecord(entry.song.audio) ? entry.song.audio.contentHash : undefined;
+    if (audioHash !== undefined) {
+      if (declaredAudioHash !== undefined && audioHash !== declaredAudioHash) throw dataError("sibling_song_mismatch", "Sibling packages must declare the same song audio");
+      declaredAudioHash = audioHash;
+    }
+    const difficulty = String(source.difficulty);
+    if (charts.has(difficulty)) throw dataError("sibling_difficulty_duplicate", `Sibling difficulty ${difficulty} is declared more than once`);
+    charts.set(difficulty, { difficulty, packageId: entry.packageId, packageHash: entry.packageHash, variants: entry.variants, beatToTimelineMs: entry.beatToTimelineMs, composed: new Map() });
+  }
+  const startDifficulty = String(loadedSource.difficulty);
+  const activeDifficulty = previous && previous.songId === anchor.songId && charts.has(previous.activeDifficulty) ? previous.activeDifficulty : startDifficulty;
+  return { songId: String(anchor.songId), activeDifficulty, startDifficulty, charts };
+}
+
 /** @param {RuntimeVariant} variant @param {(beat:number)=>number} beatToTimelineMs @returns {readonly DataRecord[]} */
 function timelineFor(variant, beatToTimelineMs) {
   const beats = Array.isArray(variant.chart.beats) ? variant.chart.beats : [];

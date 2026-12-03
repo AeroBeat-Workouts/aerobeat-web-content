@@ -8,6 +8,8 @@ Validated browser song-package loading and runtime variant resolution for AeroBe
 
 The runtime is not a map allowlist. Any package satisfying the current package, hash, asset, lineage, recipe, and ruleset contracts can load. In browser hosts, package validation yields a task between existing checks after its work budget is spent, allowing XR/UI frames to continue during adaptive preparation. Input is cloned/frozen before the first yield; every integrity check and score/hash identity is unchanged. Worker and Node contexts do not need these host-paint yields.
 
+The assembly can privately stage one next-song package family while the current song plays. This runs the same package/hash, shared-audio asset and sibling identity/timing checks into owned immutable data, without publishing or changing current content, playback, siblings or scoring. A generation-bound token activates only after playback ends; the assembly still chooses adaptive difficulty from the final current rating at advance. Cancellation, replacement, an unrelated load or destruction invalidates the token. The non-enumerable internal seam is not a public capability or a persisted validation receipt. Live future swaps still construct fresh timeline envelopes.
+
 This package does **not** own BeatSaver acquisition, source ZIP inspection, conversion, persistence writes, export creation, playback, scoring, rendering, UI, camera/CV, or iframe transport. Raw ZIPs, audio bytes, `Blob`, provider DTOs, media tracks, frames, and pixels never appear in snapshots.
 
 ## Public API
