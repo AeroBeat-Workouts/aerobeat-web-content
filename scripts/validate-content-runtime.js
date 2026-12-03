@@ -947,7 +947,42 @@ for (const crossing of ["reversed_left", "reversed_right", "crossed_flag", "cros
 }
 
 await verifyRuntimeAccessibility();
+await verifyRuntimeIdentityOnlyModifiers();
 console.log("Content runtime unit checks passed.");
+
+async function verifyRuntimeIdentityOnlyModifiers() {
+  const instance = createAeroContentRuntime();
+  await instance.loadPackage({ package: basePackage, assets: [{ path: "song.ogg", bytes: audioBytes }] });
+  const packageBytes = canonical(basePackage);
+  for (const base of instance.getSnapshot().variants) {
+    await instance.selectVariant(base.variantId);
+    const original = instance.getSnapshot().resolvedEvents;
+    const bytes = canonical(original.map((event) => event.authoredBeat));
+    const timestamps = original.map((event) => [event.centerTimestampMs, event.intervalEndTimestampMs ?? null]);
+    const identities = new Set([base.scoreIdentityHash.value]);
+    for (const modifierIds of [["no_fail"], ["speed_slow"], ["speed_fast"], ["no_fail", "speed_slow"], ["no_fail", "speed_fast"]]) {
+      await instance.selectVariant(base.variantId, { modifierIds });
+      const snapshot = instance.getSnapshot();
+      assert.equal(snapshot.selectedVariant.ranked, false);
+      assert.equal(snapshot.selectedVariant.localOnly, true);
+      assert.deepEqual([...snapshot.selectedVariant.modifierIds], modifierIds);
+      assert.deepEqual([...snapshot.selectedVariant.provenance.requestedModifierIds], modifierIds);
+      assert.equal(identities.has(snapshot.selectedVariant.scoreIdentityHash.value), false, "speed and no-fail choices partition runtime score identity");
+      identities.add(snapshot.selectedVariant.scoreIdentityHash.value);
+      assert.equal(canonical(snapshot.resolvedEvents.map((event) => event.authoredBeat)), bytes, "identity-only modifiers never change targets, hazards or miss demands");
+      assert.deepEqual(snapshot.resolvedEvents.map((event) => [event.centerTimestampMs, event.intervalEndTimestampMs ?? null]), timestamps, "audio speed never retimes chart timestamps or interval ends");
+    }
+    const before = instance.getSnapshot();
+    await assert.rejects(() => instance.selectVariant(base.variantId, { modifierIds: ["speed_slow", "speed_fast"] }), hasCode("modifier_conflict"));
+    assert.equal(instance.getSnapshot(), before, "opposite speed choices fail atomically");
+    await instance.selectVariant(base.variantId);
+    assert.equal(instance.getSnapshot().selectedVariant.scoreIdentityHash.value, base.scoreIdentityHash.value);
+    instance.getSnapshot().resolvedEvents.forEach((event, index) => assert.equal(event.authoredBeat, original[index].authoredBeat));
+  }
+  assert.equal(canonical(basePackage), packageBytes);
+  instance.destroy();
+}
+
 
 // Exercise selection and real resolved envelopes, not only the pure transform.
 async function verifyRuntimeAccessibility() {
@@ -962,7 +997,7 @@ async function verifyRuntimeAccessibility() {
   ];
   rehashFlow(fixture);
   const originalBytes = canonical(fixture);
-  for (const modifier of ["seated", "one_handed_left", "one_handed_right", "mirror"]) {
+  for (const modifier of ["seated", "one_handed_left", "one_handed_right", "mirror", "no_fail", "speed_slow", "speed_fast"]) {
     const authored = structuredClone(fixture);
     authored.charts.find((chart) => chart.mode === "boxing").prototype.modifiers = [modifier];
     await assert.rejects(() => validateRuntimePackage(authored, { declaredPackageHash: `sha256:${hashJson(authored)}` }), hasCode("modifier_invalid"), `${modifier} remains runtime-only, not a new authored contract`);

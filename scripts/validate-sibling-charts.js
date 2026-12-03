@@ -168,6 +168,21 @@ assert.equal(compositeHard.variant.provenance.baseVariantId, "chart-boxing-hard"
 assert.deepEqual([...compositeHard.variant.modifierIds], ["any_punch"]);
 assert.ok(compositeHard.resolvedEvents.every((event) => event.authoredBeat.modifier === "any_punch"));
 
+// Identity-only audio/no-fail choices also follow the selected sibling without
+// changing authoritative song timestamps or authored targets.
+for (const mode of ["flow", "boxing"]) for (const speed of ["speed_slow", "speed_fast"]) {
+  await compositeRuntime.selectVariant(`chart-${mode}-easy`);
+  const baseline = await compositeRuntime.getSiblingChartEvents("Hard");
+  const modifierIds = ["no_fail", speed];
+  await compositeRuntime.selectVariant(`chart-${mode}-easy`, { modifierIds });
+  const preview = await compositeRuntime.getSiblingChartEvents("Hard");
+  assert.deepEqual([...preview.variant.modifierIds], modifierIds);
+  assert.deepEqual([...preview.variant.provenance.requestedModifierIds], modifierIds);
+  assert.equal(preview.variant.ranked, false);
+  assert.equal(preview.variant.localOnly, true);
+  assert.deepEqual(preview.resolvedEvents.map((event) => [event.centerTimestampMs, event.authoredBeat]), baseline.resolvedEvents.map((event) => [event.centerTimestampMs, event.authoredBeat]), "sibling identity-only selections preserve chart timing and targets");
+}
+
 // --- Accessibility requests survive both preview and live sibling swaps ------
 for (const mode of ["flow", "boxing"]) for (const hand of ["left", "right"]) {
   const accessible = createAeroContentRuntime();

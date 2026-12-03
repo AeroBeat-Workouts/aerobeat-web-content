@@ -229,6 +229,7 @@ export async function composeRuntimeVariant(base, requestedModifiers, packageId)
   const modifiers = normalizeModifiers([...new Set([...base.modifierIds, ...requested])]);
   if (modifiers.includes("no_obstacles") && modifiers.includes("obstacle_visual_only")) throw dataError("modifier_conflict", "Obstacle accessibility modes are mutually exclusive");
   if (modifiers.includes("one_handed_left") && modifiers.includes("one_handed_right")) throw dataError("modifier_conflict", "Choose exactly one physical hand");
+  if (modifiers.includes("speed_slow") && modifiers.includes("speed_fast")) throw dataError("modifier_conflict", "Choose exactly one playback speed");
   if (modifiers.every((entry, index) => entry === base.modifierIds[index]) && modifiers.length === base.modifierIds.length) return base;
   const root = compositeRoots.get(base);
   if (root) {
