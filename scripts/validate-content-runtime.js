@@ -1054,6 +1054,9 @@ async function verifyRuntimeAccessibility() {
         }
       }
       if (hand) {
+        assert.equal(variant.modifierIds.includes(`one_handed_${hand}`), true, "mirror preserves the chosen physical controller's runtime modifier ID");
+        assert.equal(variant.modifierIds.includes(`one_handed_${hand === "left" ? "right" : "left"}`), false, "mirror must never silently switch the selected controller");
+        assert.equal(variant.modifierIds.includes("mirror"), modifierIds.includes("mirror"), "reflection remains explicitly bound in runtime identity");
         assert.ok(beats.every((beat) => !["guard", "arc", "burst"].includes(beat.type)), "one hand drops guards and sustained Flow patterns");
         for (const beat of beats) {
           if (base.mode === "flow") {
