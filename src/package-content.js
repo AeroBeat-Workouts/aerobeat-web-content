@@ -29,6 +29,19 @@ const FLOW_RULESET_VARIANTS = Object.freeze([FLOW_COLLIDERS_RULESET_ID]);
 /** @typedef {import("@aerobeat/web-contracts").AeroEffectiveNotePalette} AeroEffectiveNotePalette */
 /** @typedef {Readonly<{variantId: string, chartId: string, mode: "flow" | "boxing", rulesetId: string, recipeId: string | null, modifierIds: readonly string[], ranked: boolean, localOnly: boolean, mapHash: Readonly<Record<string, unknown>>, scoreIdentityHash: Readonly<Record<string, unknown>>, provenance: Readonly<Record<string, unknown>>, chart: DataRecord}>} RuntimeVariant */
 
+
+// A resolved promise does not let the XR host paint. Yield a host task between
+// existing checks once their time budget is spent; workers/Node need no paint gap.
+function createValidationCheckpoint() {
+  if (typeof document === "undefined") return async () => {};
+  let resumedAt = performance.now();
+  return async () => {
+    if (performance.now() - resumedAt < 8) return;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    resumedAt = performance.now();
+  };
+}
+
 /**
  * Narrow and verify one canonical package and return its immutable variant catalog.
  *
@@ -36,7 +49,11 @@ const FLOW_RULESET_VARIANTS = Object.freeze([FLOW_COLLIDERS_RULESET_ID]);
  * @param {{declaredPackageHash?: string | Readonly<Record<string, unknown>> | null, supportedRulesetIds?: readonly string[], supportedRecipeIds?: readonly string[]}} [options]
  */
 export async function validateRuntimePackage(packageValue, options = {}) {
+  const checkpoint = createValidationCheckpoint();
   const packageRecord = /** @type {DataRecord} */ (cloneFrozenData(packageValue, runtimePackageDataLimits));
+  // Snapshot the untrusted input before yielding; callers cannot change the
+  // package being checked while the host paints or handles another input.
+  await checkpoint();
   requireString(packageRecord.schemaId, "package_schema_invalid");
   if ([1,2,3,4].some((version)=>packageRecord.schemaId===`aerobeat.song-package.v${version}`&&packageRecord.schemaVersion===version)) throw dataError("spawn_timing_reimport_required", "Prior package versions require reimport for hash-bound source spawn timing");
   if (packageRecord.schemaId === "aerobeat.song-package.v5" && packageRecord.schemaVersion === 5 && packageRecord.packageVersion === "5.0.0") throw dataError("flow_colliders_reimport_required", "Package predates explicit flow_colliders_v1 authoring and must be reimported");
@@ -68,12 +85,14 @@ export async function validateRuntimePackage(packageValue, options = {}) {
   let flowCount = 0;
   let flowContentHash = "";
   for (let index = 0; index < charts.length; index += 1) {
+    await checkpoint();
     const chart = requireRecord(charts[index], "chart_invalid");
     const chartId = requireString(chart.chartId, "chart_identity_invalid");
     if (chartIds.has(chartId)) throw dataError("chart_identity_duplicate", "Chart IDs must be unique");
     chartIds.add(chartId);
     const beats = requireArray(chart.beats, "chart_beats_invalid");
     validateEvents(beats, chart.mode === "boxing", beatToTimelineMs);
+    await checkpoint();
     let rulesetId = FLOW_COLLIDERS_RULESET_ID;
     let recipeId = null;
     /** @type {string[]} */
@@ -92,6 +111,7 @@ export async function validateRuntimePackage(packageValue, options = {}) {
       if (requireHashString(chart.contentHash, "flow_content_hash_invalid") !== expectedFlowContentHash) throw dataError("flow_content_hash_mismatch", `Flow chart ${chartId} failed successor content-hash verification`);
       flowContentHash = expectedFlowContentHash;
       declaredChartHash = expectedFlowContentHash.slice(7);
+      await checkpoint();
       scoringChartHash = await sha256Hex(canonicalJson(flowScoringProjection(chart)));
       // Sole Flow runtime variant: the colliders ruleset bound to the authored chart ID,
       // even for legacy two-variant Flow Grid reads (historical readability).
@@ -128,6 +148,7 @@ export async function validateRuntimePackage(packageValue, options = {}) {
       const projected = colliderVariant
         ? { beats, sourceHash: `sha256:${sourceHash.slice(7)}`, rulesetId, ...(converterProfile ? { converterProfile } : {}) }
         : chartHashProjection(beats, /** @type {string} */ (recipeId), rulesetId, `sha256:${sourceHash.slice(7)}`, converterProfile);
+      await checkpoint();
       const actualChartHash = await sha256Hex(canonicalJson(projected));
       if (actualChartHash !== declaredChartHash) throw dataError("chart_hash_mismatch", `Chart ${chartId} failed content-hash verification`);
       scoringChartHash = declaredChartHash;
@@ -136,6 +157,7 @@ export async function validateRuntimePackage(packageValue, options = {}) {
     } else {
       throw dataError("chart_mode_invalid", "Only Flow and Boxing charts are supported");
     }
+    await checkpoint();
     const mapHash = contentHash(declaredChartHash);
     for (const identity of runtimeIdentities) {
       const scoreValue = await sha256Hex(canonicalJson({ packageId, chartId, rulesetId: identity.rulesetId, recipeId, modifierIds, mapHash: scoringChartHash, ranked: identity.ranked }));
@@ -173,12 +195,16 @@ export async function validateRuntimePackage(packageValue, options = {}) {
     if (matrix.size !== 4 || !expectedMatrix.every((identity) => matrix.has(identity))) throw dataError("boxing_matrix_incomplete", "Legacy package does not contain all four Boxing prototype variants");
   } else throw dataError("boxing_shape_mixed", "Boxing charts mix collider and legacy variants; each package shape must be consistent");
   validateSets(packageRecord.sets, chartIds);
+  await checkpoint();
   rejectPrivateEvidence(packageRecord);
+  await checkpoint();
   const packageHashValue = await sha256Hex(canonicalJson(packageRecord));
   const expectedPackageHash = normalizeDeclaredHash(options.declaredPackageHash);
   if (expectedPackageHash && expectedPackageHash !== packageHashValue) throw dataError("package_hash_mismatch", "Song package failed declared hash verification");
   rejectLegacyCrossedGuards(charts);
+  await checkpoint();
   const semanticParityHashValue = await semanticParityHash(packageRecord);
+  await checkpoint();
   return Object.freeze({
     package: packageRecord,
     packageId,
