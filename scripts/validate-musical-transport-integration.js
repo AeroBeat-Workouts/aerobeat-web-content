@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { exportConvertedPackages } from "@aerobeat/web-content-authoring";
+import { createAeroWebContentAuthoringService, exportConvertedPackages } from "@aerobeat/web-content-authoring";
 import { bakeMusicalKneePlan } from "@aerobeat/web-content-authoring/musical-variant-planner";
 import { createAeroContentRuntime, validateRuntimePackage } from "../src/index.js";
 
@@ -45,11 +45,21 @@ async function verifyTransport(selectedAnnotations) {
   assert.equal(metadata.musicalVariants.chartBindings[0].packageHash, exported.packageHash);
   assert.deepEqual(metadata.musicalVariants.plans, selectedAnnotations.plans);
   if (selectedAnnotations.schemaVersion === 2) assert.deepEqual(metadata.musicalVariants.kneePlans, selectedAnnotations.kneePlans);
-  let responseBytes = exported.bytes;
-  const runtime = createAeroContentRuntime({ persistenceResolver: { exportPackage: async () => ({ bytes: responseBytes }) } });
-  const validated = await validateRuntimePackage(metadata.package, { declaredPackageHash: exported.packageHash });
-  const handle = { schema: "aerobeat/persistence_handle", version: 1, storage: "memory", namespace: "test.musical.transport", key: "selected", packageId: fixture.package.packageId, packageHash: validated.packageHash };
+  const authoring = createAeroWebContentAuthoringService();
+  const runtime = createAeroContentRuntime({ persistenceResolver: authoring });
   try {
+    const imported = await authoring.importPackage(exported.bytes);
+    const collections = await authoring.listCollections();
+    const selected = await authoring.getCollection(imported.collection.collectionId);
+    assert.ok(collections.some((entry) => entry.collectionId === selected?.collectionId));
+    const selectedPackage = selected?.packages.find((entry) => entry.packageKey === imported.defaultPackage.handle.key);
+    assert.ok(selectedPackage, "imported package must be selected from the actual stored collection");
+    const stored = await authoring.loadPackage(selectedPackage.packageKey);
+    const handle = stored.handle;
+    const validated = await validateRuntimePackage(metadata.package, { declaredPackageHash: exported.packageHash });
+    assert.deepEqual(handle.packageHash, validated.packageHash);
+    assert.deepEqual(JSON.parse(JSON.stringify(stored.musicalVariants)), metadata.musicalVariants);
+    assert.deepEqual((await authoring.exportPackage(handle)).bytes, exported.bytes, "real storage/export retains exact selected bytes");
     await runtime.loadPersistenceHandle(handle);
     assert.equal(runtime.getSnapshot().state, "ready");
     const loaded = runtime.getMusicalVariants();
@@ -70,10 +80,11 @@ async function verifyTransport(selectedAnnotations) {
     assert.equal(unselected.packageHash, exported.packageHash, "annotations remain outside strict song-package identity");
     const plainLength = new DataView(unselected.bytes.buffer, unselected.bytes.byteOffset).getUint32(8, true);
     assert.equal(JSON.parse(new TextDecoder().decode(unselected.bytes.slice(12, 12 + plainLength))).version, 1);
-    responseBytes = unselected.bytes;
-    await runtime.loadPersistenceHandle({ ...handle, key: "unselected" });
+    const ordinary = await authoring.importPackage(unselected.bytes);
+    assert.deepEqual((await authoring.exportPackage(ordinary.defaultPackage.handle)).bytes, unselected.bytes, "ordinary import/export stays metadata-v1");
+    await runtime.loadPersistenceHandle(ordinary.defaultPackage.handle);
     assert.equal(runtime.getMusicalVariants(), null, "plain v1 load clears selected musical plans");
-    console.log(JSON.stringify({ boundary: "public planner/exportConvertedPackages -> AEROPKG1 v2 -> binary loader/getMusicalVariants", fixtureOnly: true, annotationVersion: selectedAnnotations.schemaVersion, kneeProfiles: loaded.kneePlans?.length ?? 0, finalPackageHash: exported.packageHash, audioSha256: createHash("sha256").update(song).digest("hex"), reload: "pass", cleared: "pass" }));
+    console.log(JSON.stringify({ boundary: "public export -> real authoring import/collection/storage/export -> content persistence handle/getMusicalVariants", fixtureOnly: true, annotationVersion: selectedAnnotations.schemaVersion, kneeProfiles: loaded.kneePlans?.length ?? 0, finalPackageHash: exported.packageHash, audioSha256: createHash("sha256").update(song).digest("hex"), reload: "pass", cleared: "pass" }));
     return Object.freeze({ bytes: exported.bytes, persistenceHandle: handle, annotations: metadata.musicalVariants, audioByteLength: song.byteLength });
-  } finally { runtime.destroy(); }
+  } finally { runtime.destroy(); authoring.destroy(); }
 }

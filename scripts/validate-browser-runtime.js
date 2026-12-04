@@ -100,17 +100,33 @@ async function verifyContext(origin, secure) {
     assert.equal(evidence.publicHasPaletteLeak, false);
     assert.equal(evidence.projectionEnumerable, false);
     assert.equal(evidence.destroyedState, "destroyed");
-    const musical = await page.evaluate(async (handle) => {
+    const musical = await page.evaluate(async () => {
       const { createAeroContentRuntime } = await import("/src/index.js");
-      const library = createAeroContentRuntime({ persistenceResolver: { exportPackage: async () => ({ bytes: new Uint8Array(await (await fetch("/musical-fixture.aeropkg")).arrayBuffer()) }) } });
+      const { createAeroWebContentAuthoringService } = await import("@aerobeat/web-content-authoring");
+      const bytes = new Uint8Array(await (await fetch("/musical-fixture.aeropkg")).arrayBuffer());
+      let authoring = createAeroWebContentAuthoringService({ useIndexedDb: true });
+      let library = null;
       try {
-        await library.loadPersistenceHandle(handle);
+        const imported = await authoring.importPackage(bytes);
+        authoring.destroy();
+        authoring = createAeroWebContentAuthoringService({ useIndexedDb: true });
+        const collections = await authoring.listCollections();
+        const collection = await authoring.getCollection(imported.collection.collectionId);
+        const row = collection?.packages.find((entry) => entry.packageKey === imported.defaultPackage.handle.key);
+        if (!row || !collections.some((entry) => entry.collectionId === collection.collectionId)) throw new Error("Imported collection did not survive real IndexedDB reopen");
+        const stored = await authoring.loadPackage(row.packageKey);
+        const exported = await authoring.exportPackage(stored.handle);
+        library = createAeroContentRuntime({ persistenceResolver: authoring });
+        await library.loadPersistenceHandle(stored.handle);
         const plans = library.getMusicalVariants();
-        return { state: library.getSnapshot().state, plans: JSON.parse(JSON.stringify(plans)), frozen: Object.isFrozen(plans) && Object.isFrozen(plans.plans[0].transitions[0]), audioBytes: library.readAsset("transport-fixture.ogg").byteLength };
-      } finally { library.destroy(); }
-    }, musicalTransportFixture.persistenceHandle);
+        return { state: library.getSnapshot().state, storage: stored.handle.storage, exactExport: exported.bytes.length === bytes.length && exported.bytes.every((value, index) => value === bytes[index]), storedPlans: JSON.parse(JSON.stringify(stored.musicalVariants)), plans: JSON.parse(JSON.stringify(plans)), frozen: Object.isFrozen(plans) && Object.isFrozen(plans.plans[0].transitions[0]), audioBytes: library.readAsset("transport-fixture.ogg").byteLength };
+      } finally { library?.destroy(); authoring.destroy(); }
+    });
     assert.equal(musical.state, "ready");
-    assert.deepEqual(musical.plans, musicalTransportFixture.annotations, "actual HTTP AEROPKG1 v2 must retain the exact exported plans");
+    assert.equal(musical.storage, "indexeddb", "test must use the real persistent adapter, not Memory fallback");
+    assert.equal(musical.exactExport, true, "real IndexedDB export must preserve exact archive bytes");
+    assert.deepEqual(musical.storedPlans, musicalTransportFixture.annotations, "authoring load must retain the sidecar");
+    assert.deepEqual(musical.plans, musicalTransportFixture.annotations, "real stored collection selection must retain the exact exported plans");
     assert.equal(musical.frozen, true);
     assert.equal(musical.audioBytes, musicalTransportFixture.audioByteLength);
     assert.deepEqual(consoleFailures, []);
