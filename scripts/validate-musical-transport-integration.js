@@ -31,17 +31,20 @@ const kneePlans = profiles.map((hands) => bakeMusicalKneePlan({
 export const musicalTransportFixture = await verifyTransport({ ...annotations, schemaVersion: 2, plannerVersion: "2.0.0", kneePlans });
 
 const authoredTiming = { anchorMs: 0, tempoSegments: [{ startBeat: 0, bpm: 120 }], stopSegments: [], timeSignatureSegments: [{ startBeat: 0, numerator: 4, denominator: 4 }] };
+const authoredPolicy = { ...annotations.policy, cueLeadMs: 2400, recoveryMs: 0, minimumSpacingMs: 0 };
 const authoredMixed = bakeAuthoredVariantPlan({ timing: authoredTiming, durationMs: annotations.durationMs,
-  actions: [{ id: "transport-manual-boxing", authoredBeat: 20 }], occupiedIntervalsMs: [], policy: annotations.policy, variant: "mixed" });
+  actions: [{ id: "transport-manual-boxing", authoredBeat: 20 }, { id: "transport-manual-flow", authoredBeat: 54.4 }], occupiedIntervalsMs: [], policy: authoredPolicy, variant: "mixed" });
+const authoredNinety = bakeAuthoredVariantPlan({ timing: authoredTiming, durationMs: annotations.durationMs,
+  actions: [{ id: "transport-manual-left", authoredBeat: 28 }, { id: "transport-manual-right", authoredBeat: 33.3 }], occupiedIntervalsMs: [], policy: { ...authoredPolicy, cueLeadMs: 600 }, variant: "ninety" });
 const stanceActions = bakeAuthoredStanceActions({
   timing: authoredTiming,
   durationMs: annotations.durationMs, mixedPlan: authoredMixed, occupiedIntervalsMs: annotations.activityIntervalsMs,
-  transitionPlans: [{ plan: authoredMixed, recoveryMs: annotations.policy.recoveryMs }], kneePlans,
+  transitionPlans: [{ plan: authoredMixed, recoveryMs: 0 }, { plan: authoredNinety, recoveryMs: 0 }], kneePlans,
   actions: [{ id: "transport-stance-left", targetStance: "left-front", authoredBeat: 24 }, { id: "transport-stance-right", targetStance: "right-front", authoredBeat: 30 }]
 });
 assert.deepEqual(stanceActions.map(({ startTimeMs, endTimeMs }) => [startTimeMs, endTimeMs]), [[12000, 13000], [15000, 16000]], "actual canonical baker feeds real byte transport");
-await verifyTransport({ ...annotations, plans: [authoredMixed], schemaVersion: 3, plannerVersion: "3.0.0", stanceActions });
-await verifyTransport({ ...annotations, plans: [authoredMixed], schemaVersion: 3, plannerVersion: "3.0.0", stanceActions, kneePlans });
+await verifyTransport({ ...annotations, policy: authoredPolicy, plans: [authoredMixed, authoredNinety], schemaVersion: 3, plannerVersion: "3.0.0", stanceActions });
+await verifyTransport({ ...annotations, policy: authoredPolicy, plans: [authoredMixed, authoredNinety], schemaVersion: 3, plannerVersion: "3.0.0", stanceActions, kneePlans });
 
 /** @param {Record<string, unknown>} selectedAnnotations */
 async function verifyTransport(selectedAnnotations) {
@@ -82,6 +85,9 @@ async function verifyTransport(selectedAnnotations) {
     if (selectedAnnotations.schemaVersion === 3) {
       assert.equal(loaded.plans[0].transitions[0].sourceCandidateKind, "authored", "manual global provenance survives actual transport");
       assert.equal(loaded.plans[0].transitions[0].id, "mixed:authored:transport-manual-boxing");
+      assert.deepEqual(loaded.plans.map((plan) => [plan.cueDurationMs, ...plan.transitions.map((cut) => cut.cutTimeMs - cut.cueTimeMs)]), [[2400, 2400, 2400], [600, 600, 600]], "actual byte/store/load preserves per-type windows, not renderer defaults");
+      assert.ok(loaded.plans.every(Object.isFrozen));
+      assert.throws(() => { loaded.plans[1].cueDurationMs = 2400; }, TypeError);
       assert.deepEqual(JSON.parse(JSON.stringify(loaded.stanceActions)), stanceActions, "every authored stance field survives actual storage/export/load");
       assert.ok(Object.isFrozen(loaded.stanceActions) && loaded.stanceActions.every(Object.isFrozen));
       assert.throws(() => { loaded.stanceActions[0].targetStance = "right-front"; }, TypeError);
