@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { createAeroWebContentAuthoringService, exportConvertedPackages } from "@aerobeat/web-content-authoring";
-import { bakeMusicalKneePlan } from "@aerobeat/web-content-authoring/musical-variant-planner";
+import { bakeMusicalKneePlan, bakeAuthoredStanceActions } from "@aerobeat/web-content-authoring/musical-variant-planner";
 import { createAeroContentRuntime, validateRuntimePackage } from "../src/index.js";
 
 // Library transport fixtures, not analyzed music, playable audio or installed gameplay.
@@ -30,6 +30,16 @@ const kneePlans = profiles.map((hands) => bakeMusicalKneePlan({
 // Reuse these actually exported and admitted v2 annotation bytes in the HTTP/browser runner.
 export const musicalTransportFixture = await verifyTransport({ ...annotations, schemaVersion: 2, plannerVersion: "2.0.0", kneePlans });
 
+const stanceActions = bakeAuthoredStanceActions({
+  timing: { anchorMs: 0, tempoSegments: [{ startBeat: 0, bpm: 120 }], stopSegments: [], timeSignatureSegments: [{ startBeat: 0, numerator: 4, denominator: 4 }] },
+  durationMs: annotations.durationMs, mixedPlan: annotations.plans[0], occupiedIntervalsMs: annotations.activityIntervalsMs,
+  transitionPlans: [{ plan: annotations.plans[0], recoveryMs: annotations.policy.recoveryMs }], kneePlans,
+  actions: [{ id: "transport-stance-left", targetStance: "left-front", authoredBeat: 24 }, { id: "transport-stance-right", targetStance: "right-front", authoredBeat: 30 }]
+});
+assert.deepEqual(stanceActions.map(({ startTimeMs, endTimeMs }) => [startTimeMs, endTimeMs]), [[12000, 13000], [15000, 16000]], "actual canonical baker feeds real byte transport");
+await verifyTransport({ ...annotations, schemaVersion: 3, plannerVersion: "3.0.0", stanceActions });
+await verifyTransport({ ...annotations, schemaVersion: 3, plannerVersion: "3.0.0", stanceActions, kneePlans });
+
 /** @param {Record<string, unknown>} selectedAnnotations */
 async function verifyTransport(selectedAnnotations) {
   const bundle = { schema: "aerobeat/generated-converted-charts", version: 1, songFilename: "transport-fixture.ogg", packages: [{ difficulty: "Easy", packageId: fixture.package.packageId, package: fixture.package, packageHash: fixture.expected.packageHash }], musicalVariants: selectedAnnotations };
@@ -44,7 +54,8 @@ async function verifyTransport(selectedAnnotations) {
   assert.notEqual(exported.packageHash, fixture.expected.packageHash, "rendered audio must change the package hash");
   assert.equal(metadata.musicalVariants.chartBindings[0].packageHash, exported.packageHash);
   assert.deepEqual(metadata.musicalVariants.plans, selectedAnnotations.plans);
-  if (selectedAnnotations.schemaVersion === 2) assert.deepEqual(metadata.musicalVariants.kneePlans, selectedAnnotations.kneePlans);
+  if (Object.hasOwn(selectedAnnotations, "kneePlans")) assert.deepEqual(metadata.musicalVariants.kneePlans, selectedAnnotations.kneePlans);
+  if (selectedAnnotations.schemaVersion === 3) assert.deepEqual(metadata.musicalVariants.stanceActions, selectedAnnotations.stanceActions);
   const authoring = createAeroWebContentAuthoringService();
   const runtime = createAeroContentRuntime({ persistenceResolver: authoring });
   try {
@@ -65,7 +76,15 @@ async function verifyTransport(selectedAnnotations) {
     const loaded = runtime.getMusicalVariants();
     assert.deepEqual(JSON.parse(JSON.stringify(loaded)), metadata.musicalVariants);
     assert.ok(Object.isFrozen(loaded) && Object.isFrozen(loaded.plans[0].transitions[0]));
-    if (selectedAnnotations.schemaVersion === 2) {
+    if (selectedAnnotations.schemaVersion === 3) {
+      assert.deepEqual(JSON.parse(JSON.stringify(loaded.stanceActions)), stanceActions, "every authored stance field survives actual storage/export/load");
+      assert.ok(Object.isFrozen(loaded.stanceActions) && loaded.stanceActions.every(Object.isFrozen));
+      assert.throws(() => { loaded.stanceActions[0].targetStance = "right-front"; }, TypeError);
+      assert.throws(() => { loaded.stanceActions.push(stanceActions[0]); }, TypeError);
+      assert.equal(Object.hasOwn(runtime.getSnapshot(), "musicalVariants"), false);
+      assert.equal(Object.hasOwn(loaded, "kneePlans"), Object.hasOwn(selectedAnnotations, "kneePlans"), "optional knee plans are not synthesized");
+    }
+    if (Object.hasOwn(selectedAnnotations, "kneePlans")) {
       assert.equal(loaded.kneePlans.length, 3);
       assert.deepEqual(loaded.kneePlans.map((plan) => plan.cues.length), [2, 2, 2]);
       assert.equal(loaded.kneePlans[1].cues[0].phases.contactMs, 18.317 * 1000, "already-adjusted analyzed drop, no second lead or beat snap");
@@ -73,6 +92,22 @@ async function verifyTransport(selectedAnnotations) {
       assert.ok(Object.isFrozen(loaded.kneePlans[1].reservations[0].hands));
     }
     assert.deepEqual(runtime.readAsset(bundle.songFilename), song);
+    if (selectedAnnotations.schemaVersion === 3 && Object.hasOwn(selectedAnnotations, "kneePlans")) {
+      for (const [label, mutate] of [
+        ["closed knee preparation contact", (value) => { const end = value.kneePlans[0].cues[0].phases.prepareStartMs; value.stanceActions[1].startTimeMs = end - 1000; value.stanceActions[1].endTimeMs = end; }],
+        ["closed knee recovery contact", (value) => { const start = value.kneePlans[0].cues[0].phases.recoveryEndMs; value.stanceActions[1].startTimeMs = start; value.stanceActions[1].endTimeMs = start + 1000; }],
+        ["strict knee phase ordering", (value) => { value.kneePlans[0].cues[0].phases.holdStartMs = value.kneePlans[0].cues[0].phases.prepareStartMs; }],
+        ["strict knee unknown fields", (value) => { value.kneePlans[0].cues[0].extra = true; }],
+        ["strict knee reservations", (value) => { value.kneePlans[0].reservations[0].endMs++; }]
+      ]) {
+        const bad = structuredClone(selectedAnnotations); mutate(bad);
+        await assert.rejects(() => exportConvertedPackages({ bundle: { ...bundle, musicalVariants: bad }, song }), undefined, label);
+        const rebound = { ...bad, chartBindings: metadata.musicalVariants.chartBindings };
+        await assert.rejects(() => runtime.loadPackage({ package: metadata.package, packageHash: exported.packageHash, assets: [{ path: bundle.songFilename, bytes: song }], musicalVariants: rebound }), undefined, label);
+        assert.equal(runtime.getMusicalVariants(), null, label);
+        await runtime.loadPersistenceHandle(handle);
+      }
+    }
     await runtime.reload();
     assert.deepEqual(JSON.parse(JSON.stringify(runtime.getMusicalVariants())), metadata.musicalVariants);
     const { musicalVariants: omitted, ...withoutAnnotations } = bundle;

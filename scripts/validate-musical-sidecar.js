@@ -114,6 +114,53 @@ const rejectedOld = assert.rejects(() => old, { code: "operation_aborted" });
 await racing.loadPackage({ package: pkg, assets: wrapper.assets });
 release(); await rejectedOld;
 assert.equal(racing.getMusicalVariants(), null, "obsolete generation cannot republish plans");
+// v3 uses the same wrapper and metadata-v2 envelope, without touching chart events.
+const stanceV3 = { ...structuredClone(musicalVariants), schemaVersion: 3, plannerVersion: "3.0.0", stanceActions: [
+  { id: "stance-left", actionType: "stance_switch", targetStance: "left-front", authoredBeat: 12, startTimeMs: 6000, endTimeMs: 7000 },
+  { id: "stance-right", actionType: "stance_switch", targetStance: "right-front", authoredBeat: 16, startTimeMs: 8000, endTimeMs: 9000 }
+] };
+await runtime.loadPackage({ ...wrapper, musicalVariants: stanceV3 });
+assertJson(runtime.getMusicalVariants(), stanceV3);
+assertDeepFrozen(runtime.getMusicalVariants());
+assert.throws(() => { runtime.getMusicalVariants().stanceActions[0].startTimeMs = 0; }, TypeError);
+const ordinaryEvents = runtime.getSnapshot().resolvedEvents;
+await runtime.loadPackage(wrapper);
+assertJson(runtime.getSnapshot().resolvedEvents, ordinaryEvents);
+const stanceMetadata = { ...v2, musicalVariants: stanceV3 };
+assertJson((await parseAeroPackage(envelope(stanceMetadata))).musicalVariants, stanceV3);
+
+const invalidStances = [
+  ["required stance array", (value) => { delete value.stanceActions; }],
+  ["planner version", (value) => { value.plannerVersion = "2.0.0"; }],
+  ["unknown top-level field", (value) => { value.extra = true; }],
+  ["unknown action field", (value) => { value.stanceActions[0].extra = true; }],
+  ["unknown action type", (value) => { value.stanceActions[0].actionType = "knee_drop_left"; }],
+  ["unknown stance", (value) => { value.stanceActions[0].targetStance = "southpaw"; }],
+  ["missing authored beat", (value) => { delete value.stanceActions[0].authoredBeat; }],
+  ["nonfinite authored beat", (value) => { value.stanceActions[0].authoredBeat = NaN; }],
+  ["fixed duration", (value) => { value.stanceActions[0].endTimeMs++; }],
+  ["duration bound", (value) => { value.stanceActions[1].startTimeMs = 9500; value.stanceActions[1].endTimeMs = 10500; }],
+  ["duplicate IDs", (value) => { value.stanceActions[1].id = value.stanceActions[0].id; }],
+  ["closed stance overlap", (value) => { value.stanceActions[1].startTimeMs = 7000; value.stanceActions[1].endTimeMs = 8000; }],
+  ["closed ordinary overlap", (value) => { value.activityIntervalsMs = [{ startMs: 7000, endMs: 7100 }]; }],
+  ["initial Flow", (value) => { value.stanceActions[0].startTimeMs = 3000; value.stanceActions[0].endTimeMs = 4000; }],
+  ["cue recovery endpoint", (value) => { value.stanceActions[0].startTimeMs = 5100; value.stanceActions[0].endTimeMs = 6100; }],
+  ["Flow at closed end", (value) => { value.plans[0].transitions.push({ ...value.plans[0].transitions[0], id: "mixed:section:flow-again", sourceCandidateId: "flow-again", cueTimeMs: 6900, cutTimeMs: 7000, authoredBeat: 14, state: { mode: "flow" } }); }],
+  ["other plan cue window", (value) => { value.plans.push({ variant: "ninety", initialState: { clockPosition: 12, headingDegrees: 0 }, transitions: [{ ...value.plans[0].transitions[0], id: "ninety:section:other-plan", sourceCandidateId: "other-plan", cueTimeMs: 7000, cutTimeMs: 7100, authoredBeat: 14.2, state: { clockPosition: 1, headingDegrees: 30 } }] }); }],
+  ["malformed optional knee plans", (value) => { value.kneePlans = [{}]; }]
+];
+for (const [label, mutate] of invalidStances) {
+  const bad = structuredClone(stanceV3); mutate(bad);
+  if (["closed ordinary overlap", "other plan cue window", "Flow at closed end"].includes(label)) {
+    await runtime.loadPackage({ ...wrapper, musicalVariants: { ...bad, stanceActions: [] } });
+    assert.equal(runtime.getSnapshot().state, "ready", "the surrounding plan is valid without the conflicting stance");
+  }
+  await runtime.loadPackage({ ...wrapper, musicalVariants: stanceV3 });
+  await assert.rejects(() => runtime.loadPackage({ ...wrapper, musicalVariants: bad }), undefined, label);
+  assert.equal(runtime.getMusicalVariants(), null, label);
+  assert.equal(runtime.getSnapshot().state, "error", label);
+  await assert.rejects(() => parseAeroPackage(envelope({ ...stanceMetadata, musicalVariants: bad })), undefined, label);
+}
 await runtime.loadPackage(wrapper);
 runtime.destroy();
 assert.equal(runtime.getMusicalVariants(), null);
