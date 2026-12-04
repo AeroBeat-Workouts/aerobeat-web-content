@@ -59,6 +59,8 @@ Direct wrappers use `{ package, packageHash?, assets, musicalVariants? }`. Asset
 
 Plans stay outside shared snapshots. `getMusicalVariants()` returns a safe frozen JSON copy retained after complete package/asset verification. Reload preserves validated plans; unrelated loads, failures, replacement and destruction clear stale plans. Replacement publishes plans only when explicitly supplied and rebound. No load-option fallback is used. Consumer and authoring transport changes must be integrated together.
 
+With the paired authoring annotation-v2 support, the same getter preserves `schemaVersion:2` and closed `kneePlans` containing explicit hands, canonical `knee_drop_left/right` actions, calibrated upper-reach placement, absolute phases and full hand reservations. Annotation-v1 stays supported; container metadata remains version2 for either selected version. The normal runtime composer, not this loader, binds those actions to the selected chart and scoring identity. No old leg-knee beat reinterpretation or new authored beat is performed here. The paired regression exercises both versions with actual public exports; its synthetic audio/drop data is transport proof, not musical or physical acceptance.
+
 ## Integrity and Asset Policy
 
 - Package data must be plain enumerable JSON-like data with bounded depth, strings, and a package-specific 500,000-value ceiling, with no cycles, accessors, class instances, symbols, non-finite numbers, hidden fields, sparse/custom arrays, or prototype overrides. Array and record descriptors are inspected without invoking getters. Generic metadata/handle cloning retains its stricter 100,000-value default.
