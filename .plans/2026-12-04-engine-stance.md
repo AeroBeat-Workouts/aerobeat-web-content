@@ -1,7 +1,15 @@
 # Load authored stance actions through existing musical sidecar
 
-Status: approved implementation. Owner actual child session311a74e0-f7de-4f80-bff5-744ee61cd9a6; parent Lead71; Coordinator C4. Source Bead aerobeat-web-content-4ia stays open until parent actual QA.
+Status: source ready for parent QA; full five-event review awaits genuine input with sufficient all-chart gaps. Owner actual child session311a74e0-f7de-4f80-bff5-744ee61cd9a6; parent Lead71; Coordinator C4. Source Bead aerobeat-web-content-4ia stays open until parent actual QA.
 
 Base29466239508c0d3cf668fc7769921908a31e0cb8 tree2161e696cde98ceb4a387b94fb129fd352c53b0a verified. Approved parent plan .mixed-direction-plan/.plans/2026-12-04-engine-transition-signs.md checkpoint82756b5. Implement minimal closed annotation v3/planner3.0.0 matching owning authoring codec. Existing metadata2 and immutable getMusicalVariants() carry stanceActions; strict package v6, retired/crossed/unknown-field gates and supported v1/v2 remain unchanged.
 
 Tasks: checkpoint plan and claim source Bead; implement reader and focused negative/transport checks; run relevant source tests and actual authoring bake/export/load/getter; update README/results and push review/mixed-engine-cues. Parent owns scene/runtime clock/renderer, browser/fidelity/hardware/publication. No new UI or framework. Screenshot N/A for nonvisual codec; do not claim installed acceptance. Source ledger restored using supported non-destructive bd bootstrap from existing Git Dolt remote.
+
+## Results and parent handoff
+
+Content worker commits51b3141/beb8fe4 use the existing public authoring validator, not a duplicated reader or contracts change. Final v3 adds honest authored global cuts and recomputes canonical times at actual package binding. Parent tightened concurrent global/knee/stance identity/forward-finish gates in owning authoring and adjusted the conflicting-direction test to use a complete canonical excursion. V1/v2 and metadata2/packagev6 unchanged.
+
+Actual parent `npm test` PASS:4/4 static checks and4/4 unit scripts; paired real library transport covers annotationv1,v2,v3,v3+3kneeprofiles, unchanged ordinary events, storage/export/getter/reload/clearing. These fixtures are synthetic, not music evidence. Separate genuine authoring `validate-real-stance-transport.js` PASS: real4858Expert/431ffaa53a1e,4charts1862ordinary events/7,218,409audio bytes retained exactly, actual authored bake/export/import/store/content handle/getter/reload. Local stance-only artifact ../.mixed-engine-authoring/.tmp/real-4858-stance-only-transport.aeropkg SHA2563dded75db9969c78c425df7c138ed8ad528967925315c449fab9ea13337f274f; manual intro Boxing+right-front stance only, not complete5event review. No audio committed/published. Full genuine review source still missing adequate existing gaps; inspected4858Expert/3D44BHard offer only4.395s/2.081s intro under conservative1000ms late/full spawn reservations. See paired authoring plan for precise input and manual-cue reproduction contract.
+
+Native acceptance tracker owning session311a74e0 keys stance-closed-codec/genuine-review-transport; latter remains pending full5event artifact, not silently satisfied by partial stance transport. Source Bead remains open pending parent actual normal-scene/clock/fidelity/device QA. No browser/hardware/publication claimed.

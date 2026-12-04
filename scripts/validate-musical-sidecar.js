@@ -146,7 +146,7 @@ const invalidStances = [
   ["initial Flow", (value) => { value.stanceActions[0].startTimeMs = 3000; value.stanceActions[0].endTimeMs = 4000; }],
   ["cue recovery endpoint", (value) => { value.stanceActions[0].startTimeMs = 5100; value.stanceActions[0].endTimeMs = 6100; }],
   ["Flow at closed end", (value) => { value.plans[0].transitions.push({ ...value.plans[0].transitions[0], id: "mixed:section:flow-again", sourceCandidateId: "flow-again", cueTimeMs: 6900, cutTimeMs: 7000, authoredBeat: 14, state: { mode: "flow" } }); }],
-  ["other plan cue window", (value) => { value.plans.push({ variant: "ninety", initialState: { clockPosition: 12, headingDegrees: 0 }, transitions: [{ ...value.plans[0].transitions[0], id: "ninety:section:other-plan", sourceCandidateId: "other-plan", cueTimeMs: 7000, cutTimeMs: 7100, authoredBeat: 14.2, state: { clockPosition: 1, headingDegrees: 30 } }] }); }],
+  ["other plan cue window", (value) => { value.plans.push({ variant: "ninety", initialState: { clockPosition: 12, headingDegrees: 0 }, transitions: [1, 2, 1, 12].map((clockPosition, index) => ({ ...value.plans[0].transitions[0], id: `ninety:section:other-plan-${index}`, sourceCandidateId: `other-plan-${index}`, cueTimeMs: 7000 + index * 400, cutTimeMs: 7100 + index * 400, authoredBeat: 14.2 + index, state: { clockPosition, headingDegrees: clockPosition === 12 ? 0 : clockPosition * 30 } })) }); }],
   ["malformed optional knee plans", (value) => { value.kneePlans = [{}]; }]
 ];
 for (const [label, mutate] of invalidStances) {
