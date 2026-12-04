@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { createAeroWebContentAuthoringService, exportConvertedPackages } from "@aerobeat/web-content-authoring";
-import { bakeMusicalKneePlan, bakeAuthoredStanceActions } from "@aerobeat/web-content-authoring/musical-variant-planner";
+import { bakeMusicalKneePlan, bakeAuthoredStanceActions, bakeAuthoredVariantPlan } from "@aerobeat/web-content-authoring/musical-variant-planner";
 import { createAeroContentRuntime, validateRuntimePackage } from "../src/index.js";
 
 // Library transport fixtures, not analyzed music, playable audio or installed gameplay.
@@ -30,15 +30,18 @@ const kneePlans = profiles.map((hands) => bakeMusicalKneePlan({
 // Reuse these actually exported and admitted v2 annotation bytes in the HTTP/browser runner.
 export const musicalTransportFixture = await verifyTransport({ ...annotations, schemaVersion: 2, plannerVersion: "2.0.0", kneePlans });
 
+const authoredTiming = { anchorMs: 0, tempoSegments: [{ startBeat: 0, bpm: 120 }], stopSegments: [], timeSignatureSegments: [{ startBeat: 0, numerator: 4, denominator: 4 }] };
+const authoredMixed = bakeAuthoredVariantPlan({ timing: authoredTiming, durationMs: annotations.durationMs,
+  actions: [{ id: "transport-manual-boxing", authoredBeat: 20 }], occupiedIntervalsMs: [], policy: annotations.policy, variant: "mixed" });
 const stanceActions = bakeAuthoredStanceActions({
-  timing: { anchorMs: 0, tempoSegments: [{ startBeat: 0, bpm: 120 }], stopSegments: [], timeSignatureSegments: [{ startBeat: 0, numerator: 4, denominator: 4 }] },
-  durationMs: annotations.durationMs, mixedPlan: annotations.plans[0], occupiedIntervalsMs: annotations.activityIntervalsMs,
-  transitionPlans: [{ plan: annotations.plans[0], recoveryMs: annotations.policy.recoveryMs }], kneePlans,
+  timing: authoredTiming,
+  durationMs: annotations.durationMs, mixedPlan: authoredMixed, occupiedIntervalsMs: annotations.activityIntervalsMs,
+  transitionPlans: [{ plan: authoredMixed, recoveryMs: annotations.policy.recoveryMs }], kneePlans,
   actions: [{ id: "transport-stance-left", targetStance: "left-front", authoredBeat: 24 }, { id: "transport-stance-right", targetStance: "right-front", authoredBeat: 30 }]
 });
 assert.deepEqual(stanceActions.map(({ startTimeMs, endTimeMs }) => [startTimeMs, endTimeMs]), [[12000, 13000], [15000, 16000]], "actual canonical baker feeds real byte transport");
-await verifyTransport({ ...annotations, schemaVersion: 3, plannerVersion: "3.0.0", stanceActions });
-await verifyTransport({ ...annotations, schemaVersion: 3, plannerVersion: "3.0.0", stanceActions, kneePlans });
+await verifyTransport({ ...annotations, plans: [authoredMixed], schemaVersion: 3, plannerVersion: "3.0.0", stanceActions });
+await verifyTransport({ ...annotations, plans: [authoredMixed], schemaVersion: 3, plannerVersion: "3.0.0", stanceActions, kneePlans });
 
 /** @param {Record<string, unknown>} selectedAnnotations */
 async function verifyTransport(selectedAnnotations) {
@@ -77,6 +80,8 @@ async function verifyTransport(selectedAnnotations) {
     assert.deepEqual(JSON.parse(JSON.stringify(loaded)), metadata.musicalVariants);
     assert.ok(Object.isFrozen(loaded) && Object.isFrozen(loaded.plans[0].transitions[0]));
     if (selectedAnnotations.schemaVersion === 3) {
+      assert.equal(loaded.plans[0].transitions[0].sourceCandidateKind, "authored", "manual global provenance survives actual transport");
+      assert.equal(loaded.plans[0].transitions[0].id, "mixed:authored:transport-manual-boxing");
       assert.deepEqual(JSON.parse(JSON.stringify(loaded.stanceActions)), stanceActions, "every authored stance field survives actual storage/export/load");
       assert.ok(Object.isFrozen(loaded.stanceActions) && loaded.stanceActions.every(Object.isFrozen));
       assert.throws(() => { loaded.stanceActions[0].targetStance = "right-front"; }, TypeError);
