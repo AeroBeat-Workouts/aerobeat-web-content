@@ -1111,7 +1111,7 @@ async function verifyRuntimeAccessibility() {
       const beats = selected.resolvedEvents.map((event) => event.authoredBeat);
       const hand = modifierIds.includes("one_handed_left") ? "left" : modifierIds.includes("one_handed_right") ? "right" : null;
       if (modifierIds.includes("seated") || hand) {
-        assert.ok(beats.every((beat) => !["bomb", "obstacle", "squat", "weave_left", "weave_right", "knee_left", "knee_right"].includes(beat.type)), "accessible charts remove avoidance, bombs and knees");
+        assert.ok(beats.every((beat) => !["bomb", "obstacle", "squat", "weave_left", "weave_right"].includes(beat.type)), "accessible charts remove avoidance and bombs");
       }
       if (modifierIds.includes("seated")) {
         for (const beat of beats) {
@@ -1176,8 +1176,46 @@ async function verifyRuntimeAccessibility() {
 
   const kneeInstance = createAeroContentRuntime();
   await kneeInstance.loadPackage({ package: paired, assets: [{ path: "song.ogg", bytes: audioBytes }] });
-  await kneeInstance.selectVariant(kneeChart.chartId, { modifierIds: ["seated"] });
-  assert.equal(kneeInstance.getSnapshot().resolvedEvents.some((event) => event.authoredBeat.type.startsWith("knee_")), false, "seated removes real knee-chart demands");
+  await kneeInstance.selectVariant(kneeChart.chartId);
+  const kneeDefaults = kneeInstance.getSnapshot();
+  const authoredKnee = kneeDefaults.resolvedEvents.find((event) => event.authoredBeat.type === "knee_left");
+  assert.ok(authoredKnee, "fixture must contain a real authored knee event");
+  const kneePackageBytes = canonical(paired);
+  const kneeBase = pairedResult.variants.find((variant) => variant.chartId === kneeChart.chartId);
+  assert.ok(kneeBase);
+  for (const modifierIds of [["seated"], ["seated", "speed_slow"], ["seated", "speed_fast"], ["seated", "mirror"]]) {
+    await kneeInstance.selectVariant(kneeChart.chartId, { modifierIds });
+    const snapshot = kneeInstance.getSnapshot();
+    const mirrored = modifierIds.includes("mirror");
+    const retainedKnee = snapshot.resolvedEvents.find((event) => event.authoredBeat.type === (mirrored ? "knee_right" : "knee_left"));
+    assert.ok(retainedKnee, "seated preserves the upper-body grab/pull-down knee demand");
+    assert.equal(retainedKnee.centerTimestampMs, authoredKnee.centerTimestampMs, "seated and speed never retime the retained knee");
+    assert.equal(retainedKnee.authoredBeat.start, authoredKnee.authoredBeat.start);
+    assert.equal(retainedKnee.authoredBeat.eventId, authoredKnee.authoredBeat.eventId);
+    assert.deepEqual(retainedKnee.authoredBeat.sourceEventIds, authoredKnee.authoredBeat.sourceEventIds);
+    assert.equal(retainedKnee.authoredBeat.spatialTarget.targetCell, mirrored ? 6 : 5, "retained knees use seated reachable inner middle-row cells");
+    assert.deepEqual(retainedKnee.authoredBeat.spatialTarget.acceptedSubcells, mirrored ? [20, 21, 28, 29] : [18, 19, 26, 27]);
+    assert.ok(snapshot.resolvedEvents.every((event) => !/^(squat$|weave_|obstacle$|bomb$)/u.test(event.authoredBeat.type)), "retaining upper-body knees does not restore avoidance hazards");
+    assert.equal(snapshot.selectedVariant.ranked, false);
+    assert.equal(snapshot.selectedVariant.localOnly, true);
+    assert.notEqual(snapshot.selectedVariant.scoreIdentityHash.value, kneeDefaults.selectedVariant.scoreIdentityHash.value);
+  }
+  for (const hand of ["left", "right"]) for (const seated of [false, true]) {
+    const modifierIds = [...(seated ? ["seated"] : []), `one_handed_${hand}`];
+    await kneeInstance.selectVariant(kneeChart.chartId, { modifierIds });
+    assert.equal(kneeInstance.getSnapshot().resolvedEvents.some((event) => event.authoredBeat.type.startsWith("knee_")), false, "one-handed still excludes the two-hand knee demand, including when seated");
+    if (seated) {
+      const nested = await composeRuntimeVariant(await composeRuntimeVariant(kneeBase, ["seated"], kneeDefaults.packageId), [`one_handed_${hand}`], kneeDefaults.packageId);
+      const direct = await composeRuntimeVariant(kneeBase, modifierIds, kneeDefaults.packageId);
+      assert.deepEqual(nested, direct, "adding one-handed to retained seated knees recomposes from the immutable root");
+    }
+  }
+  await kneeInstance.selectVariant(kneeChart.chartId);
+  const kneeReset = kneeInstance.getSnapshot();
+  assert.equal(kneeReset.selectedVariant.scoreIdentityHash.value, kneeDefaults.selectedVariant.scoreIdentityHash.value);
+  kneeReset.resolvedEvents.forEach((event, index) => assert.equal(event.authoredBeat, kneeDefaults.resolvedEvents[index].authoredBeat, "reset restores exact authored knee-chart objects"));
+  assert.equal(authoredKnee.authoredBeat.spatialTarget.targetCell, 9, "seated remapping never mutates the authored knee target");
+  assert.equal(canonical(paired), kneePackageBytes, "authored knee package bytes/hashes remain unchanged");
   kneeInstance.destroy();
 
   for (const segmented of [false, true]) {

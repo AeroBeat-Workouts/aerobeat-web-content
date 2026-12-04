@@ -21,8 +21,8 @@ export function transformRuntimeBeats(beats, modifiers, beatToTimelineMs) {
   const seated = modifiers.includes("seated");
   const hand = modifiers.includes("one_handed_left") ? "left" : modifiers.includes("one_handed_right") ? "right" : null;
   if (seated || hand) {
-    beats = beats.filter((beat) => !/^(knee_|squat$|weave_|obstacle$|bomb$)/u.test(String(beat.type)));
-    if (hand) beats = beats.filter((beat) => !["guard", "arc", "burst"].includes(String(beat.type)));
+    beats = beats.filter((beat) => !/^(squat$|weave_|obstacle$|bomb$)/u.test(String(beat.type)));
+    if (hand) beats = beats.filter((beat) => !String(beat.type).startsWith("knee_") && !["guard", "arc", "burst"].includes(String(beat.type)));
     for (const beat of beats) {
       if (hand) {
         const oldHand = beat.hand ?? (String(beat.type).endsWith("_left") ? "left" : "right");
