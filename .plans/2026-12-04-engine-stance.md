@@ -6,6 +6,10 @@ Base29466239508c0d3cf668fc7769921908a31e0cb8 tree2161e696cde98ceb4a387b94fb129fd
 
 Tasks: checkpoint plan and claim source Bead; implement reader and focused negative/transport checks; run relevant source tests and actual authoring bake/export/load/getter; update README/results and push review/mixed-engine-cues. Parent owns scene/runtime clock/renderer, browser/fidelity/hardware/publication. No new UI or framework. Screenshot N/A for nonvisual codec; do not claim installed acceptance. Source ledger restored using supported non-destructive bd bootstrap from existing Git Dolt remote.
 
+## Parent contract clarification
+
+Authored review sequence is12→11→12 (left then right), complete two-cut pairs strictly before end. Owning authoring manual helper/v3 authored-kind validation updated accordingly; detected sequences/v1/v2 unchanged. Normal SDKb8/C19 concurrent Mixed+ninety execution is REQUIRED and remains parent's wiring/verification responsibility; no knee modifier needed. Confirmed outer export was ALREADY metadata1 plain /metadata2 with sidecar, export.js unchanged from lane base. No unrelated outer version change. Final regression rerun PASS:52manual directional prefixes explicitly assert11→12,19+7closed/focused negatives, existing planner/annotation/export/knee gates, authoring6/6checks, content4/4checks+4/4scripts, genuine stance-only roundtrip with unchanged artifact SHA.
+
 ## Results and parent handoff
 
 Content worker commits51b3141/beb8fe4 use the existing public authoring validator, not a duplicated reader or contracts change. Final v3 adds honest authored global cuts and recomputes canonical times at actual package binding. Parent tightened concurrent global/knee/stance identity/forward-finish gates in owning authoring and adjusted the conflicting-direction test to use a complete canonical excursion. V1/v2 and metadata2/packagev6 unchanged.
