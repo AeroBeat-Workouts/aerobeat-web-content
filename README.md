@@ -49,10 +49,15 @@ Per-instance runtime operations:
 - `swapFutureVariant(variantId, { modifierIds })`
 - `loadSiblingPackages(packages)` / `getSiblingChartEvents(difficulty)` / `swapSiblingChart(difficulty, { switchAtMs, spawnLeadMs })`
 - `readAsset(path)`
+- `getMusicalVariants()` — validated, deeply frozen package-bound musical plans, or `null`
 - `getSnapshot()` / `subscribe(listener)`
 - `getCapabilities()` / `destroy()`
 
-Direct wrappers use `{ package, packageHash?, assets }`. Asset descriptors use `{ path, kind?, hash?, url?, bytes?, critical? }`. Raw bytes are accepted only by explicit load/read boundaries and are copied; they never enter public state.
+Direct wrappers use `{ package, packageHash?, assets, musicalVariants? }`. Asset descriptors use `{ path, kind?, hash?, url?, bytes?, critical? }`. Raw bytes are accepted only by explicit load/read boundaries and are copied; they never enter public state.
+
+`loadExternalPackage` reads package JSON, not binary archives. Existing `loadPersistenceHandle` with a resolver's `exportPackage` reads `AEROPKG1` bytes. Metadata version1 retains its exact five-key schema. Explicit version2 adds only `musicalVariants`, validated with the public authoring validator and bound to the actual package hash and exact chart IDs. The song-package v6 schema is unchanged.
+
+Plans stay outside shared snapshots. `getMusicalVariants()` returns a safe frozen JSON copy retained after complete package/asset verification. Reload preserves validated plans; unrelated loads, failures, replacement and destruction clear stale plans. Replacement publishes plans only when explicitly supplied and rebound. No load-option fallback is used. Consumer and authoring transport changes must be integrated together.
 
 ## Integrity and Asset Policy
 

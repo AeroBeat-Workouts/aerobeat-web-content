@@ -126,7 +126,7 @@ class AeroContentRuntimeElement extends HTMLElement {
     if (boxingVariants.length!==4) throw new Error("Browser Boxing variant matrix is incomplete");
     second.setPlaybackState({state:"paused",positionMs:0});await second.swapFutureVariant(boxingVariants[0].variantId,{modifierIds:["no_squats"]});const swappedCompositeKind=second.getSnapshot().selectedVariant.provenance.kind;
     const boxingVariantEvidence=[];
-    for(const variant of boxingVariants){await second.selectVariant(variant.variantId);const projection=second[projectionSymbol](),publicEvents=second.getSnapshot().resolvedEvents;boxingVariantEvidence.push({rulesetId:variant.rulesetId,recipeId:variant.recipeId,punchColors:projection.filter((event)=>boxingPunchTypes.includes(event.authoredBeat.type)).map((event)=>[event.authoredBeat.type,event.appearanceColor]),fixed:projection.filter((event)=>["guard","squat","weave_left","weave_right"].includes(event.authoredBeat.type)).map((event)=>[event.authoredBeat.type,Object.hasOwn(event,"appearanceColor")]),publicHasAppearance:publicEvents.some((event)=>Object.hasOwn(event,"appearanceColor"))});}
+    for(const variant of boxingVariants){await second.selectVariant(variant.variantId);const projection=second[projectionSymbol](),publicEvents=second.getSnapshot().resolvedEvents;boxingVariantEvidence.push({rulesetId:variant.rulesetId,recipeId:variant.recipeId,punchAppearance:projection.filter((event)=>boxingPunchTypes.includes(event.authoredBeat.type)).map((event)=>[event.authoredBeat.type,Object.hasOwn(event,"appearanceColor")]),fixed:projection.filter((event)=>["guard","squat","weave_left","weave_right"].includes(event.authoredBeat.type)).map((event)=>[event.authoredBeat.type,Object.hasOwn(event,"appearanceColor")]),publicHasAppearance:publicEvents.some((event)=>Object.hasOwn(event,"appearanceColor"))});}
     const boxingPublic=second.getSnapshot().resolvedEvents;
     globalThis.__contentHashEvidence = Object.freeze({
       isSecureContext,
@@ -145,7 +145,7 @@ class AeroContentRuntimeElement extends HTMLElement {
       largeAssetBytes: second.readAsset("large.bin").byteLength,
       largeAssetMatches: second.readAsset("large.bin").every((byte, index) => byte === largeView[index]),
       compositeKind: swappedCompositeKind,
-      projectedNoteColor: projectedNote?.appearanceColor ?? null,
+      projectedNoteHasColor: Object.hasOwn(projectedNote ?? {}, "appearanceColor"),
       projectedObstacleHasColor: Object.hasOwn(projectedObstacle ?? {}, "appearanceColor"),
       projectedBombHasColor: Object.hasOwn(projectedBomb ?? {}, "appearanceColor"),
       flowRulesets: flowVariants.map((variant)=>variant.rulesetId),

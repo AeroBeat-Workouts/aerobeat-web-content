@@ -6,11 +6,17 @@ import { readFile } from "node:fs/promises";
 import { extname, resolve, sep } from "node:path";
 import { networkInterfaces } from "node:os";
 import { chromium } from "playwright";
+import { musicalTransportFixture } from "./validate-musical-transport-integration.js";
 
 const root = resolve(".");
 const server = createServer(async (request, response) => {
   try {
     const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
+    if (pathname === "/musical-fixture.aeropkg") {
+      response.writeHead(200, { "content-type": "application/octet-stream", "cache-control": "no-store" });
+      response.end(musicalTransportFixture.bytes);
+      return;
+    }
     const relative = pathname === "/" ? ".testbed/demo/index.html" : pathname.slice(1);
     const file = resolve(root, relative);
     if (file !== root && !file.startsWith(`${root}${sep}`)) throw new Error("Path escaped test root");
@@ -68,7 +74,7 @@ async function verifyContext(origin, secure) {
     assert.equal(evidence.largeAssetBytes, 4 * 1024 * 1024);
     assert.equal(evidence.largeAssetMatches, true);
     assert.equal(evidence.compositeKind, "runtime_composite");
-    assert.equal(evidence.projectedNoteColor, "#FF0000");
+    assert.equal(evidence.projectedNoteHasColor, false, "content delegates note appearance to the renderer");
     assert.equal(evidence.projectedObstacleHasColor, false);
     assert.equal(evidence.projectedBombHasColor, false);
     assert.deepEqual(evidence.flowRulesets, ["flow_colliders_v1"]);
@@ -89,11 +95,24 @@ async function verifyContext(origin, secure) {
       gridCacheStable:true
     });
     assert.equal(evidence.publicHasCollisionLeak, false);
-    const expectedPunches=[["straight_left","#FF0000"],["straight_right","#808080"],["hook_left","#FF0000"],["hook_right","#808080"],["uppercut_left","#FF0000"],["uppercut_right","#808080"]],expectedFixed=[["guard",false],["squat",false],["weave_left",false],["weave_right",false]];
-    assert.equal(evidence.boxingVariantEvidence.length,4);assert.deepEqual(evidence.boxingVariantEvidence.map((entry)=>entry.rulesetId),["boxing_semantic_track_v1","boxing_spatial_grid_v1","boxing_semantic_track_v1","boxing_spatial_grid_v1"]);for(const entry of evidence.boxingVariantEvidence){assert.deepEqual(entry.punchColors,expectedPunches,`six exact Boxing punches receive song colors in ${entry.rulesetId}`);assert.deepEqual(entry.fixed,expectedFixed,`guards and three obstacle types remain fixed in ${entry.rulesetId}`);assert.equal(entry.publicHasAppearance,false);}
+    const expectedPunches=[["straight_left",false],["straight_right",false],["hook_left",false],["hook_right",false],["uppercut_left",false],["uppercut_right",false]],expectedFixed=[["guard",false],["squat",false],["weave_left",false],["weave_right",false]];
+    assert.equal(evidence.boxingVariantEvidence.length,4);assert.deepEqual(evidence.boxingVariantEvidence.map((entry)=>entry.rulesetId),["boxing_semantic_track_v1","boxing_spatial_grid_v1","boxing_semantic_track_v1","boxing_spatial_grid_v1"]);for(const entry of evidence.boxingVariantEvidence){assert.deepEqual(entry.punchAppearance,expectedPunches,`six exact Boxing punches delegate appearance to the renderer in ${entry.rulesetId}`);assert.deepEqual(entry.fixed,expectedFixed,`guards and three obstacle types remain fixed in ${entry.rulesetId}`);assert.equal(entry.publicHasAppearance,false);}
     assert.equal(evidence.publicHasPaletteLeak, false);
     assert.equal(evidence.projectionEnumerable, false);
     assert.equal(evidence.destroyedState, "destroyed");
+    const musical = await page.evaluate(async (handle) => {
+      const { createAeroContentRuntime } = await import("/src/index.js");
+      const library = createAeroContentRuntime({ persistenceResolver: { exportPackage: async () => ({ bytes: new Uint8Array(await (await fetch("/musical-fixture.aeropkg")).arrayBuffer()) }) } });
+      try {
+        await library.loadPersistenceHandle(handle);
+        const plans = library.getMusicalVariants();
+        return { state: library.getSnapshot().state, plans: JSON.parse(JSON.stringify(plans)), frozen: Object.isFrozen(plans) && Object.isFrozen(plans.plans[0].transitions[0]), audioBytes: library.readAsset("transport-fixture.ogg").byteLength };
+      } finally { library.destroy(); }
+    }, musicalTransportFixture.persistenceHandle);
+    assert.equal(musical.state, "ready");
+    assert.deepEqual(musical.plans, musicalTransportFixture.annotations, "actual HTTP AEROPKG1 v2 must retain the exact exported plans");
+    assert.equal(musical.frozen, true);
+    assert.equal(musical.audioBytes, musicalTransportFixture.audioByteLength);
     assert.deepEqual(consoleFailures, []);
     return evidence;
   } finally { await page.close(); }
