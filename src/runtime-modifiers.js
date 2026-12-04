@@ -24,6 +24,8 @@ export function transformRuntimeBeats(beats, modifiers, beatToTimelineMs) {
     beats = beats.filter((beat) => !/^(squat$|weave_|obstacle$|bomb$)/u.test(String(beat.type)));
     if (hand) beats = beats.filter((beat) => !String(beat.type).startsWith("knee_") && !["guard", "arc", "burst"].includes(String(beat.type)));
     for (const beat of beats) {
+      // Upper-body grab/pull-down placement is not a seated lane remap.
+      if (String(beat.type).startsWith("knee_")) continue;
       if (hand) {
         const oldHand = beat.hand ?? (String(beat.type).endsWith("_left") ? "left" : "right");
         if (oldHand !== hand) mirrorBeat(beat);

@@ -1115,6 +1115,7 @@ async function verifyRuntimeAccessibility() {
       }
       if (modifierIds.includes("seated")) {
         for (const beat of beats) {
+          if (beat.type.startsWith("knee_")) continue;
           for (const cell of [beat.placement, beat.startPlacement, beat.endPlacement, beat.tailPlacement, beat.spatialTarget?.targetCell, beat.guardTarget?.leftCell, beat.guardTarget?.rightCell].filter((value) => value !== undefined)) assert.ok([5, 6].includes(cell), "seated targets remain in middle-row inner cells");
           if (beat.spatialTarget) assert.ok(beat.spatialTarget.acceptedSubcells.every((cell) => [18, 19, 20, 21, 26, 27, 28, 29].includes(cell)), "seated accepted subcells stay inside cells 5/6");
         }
@@ -1193,8 +1194,9 @@ async function verifyRuntimeAccessibility() {
     assert.equal(retainedKnee.authoredBeat.start, authoredKnee.authoredBeat.start);
     assert.equal(retainedKnee.authoredBeat.eventId, authoredKnee.authoredBeat.eventId);
     assert.deepEqual(retainedKnee.authoredBeat.sourceEventIds, authoredKnee.authoredBeat.sourceEventIds);
-    assert.equal(retainedKnee.authoredBeat.spatialTarget.targetCell, mirrored ? 6 : 5, "retained knees use seated reachable inner middle-row cells");
-    assert.deepEqual(retainedKnee.authoredBeat.spatialTarget.acceptedSubcells, mirrored ? [20, 21, 28, 29] : [18, 19, 26, 27]);
+    const withoutSeated = await composeRuntimeVariant(kneeBase, modifierIds.filter((id) => id !== "seated"), kneeDefaults.packageId);
+    const unchangedGrab = withoutSeated.chart.beats.find((beat) => beat.eventId === authoredKnee.authoredBeat.eventId);
+    assert.deepEqual(retainedKnee.authoredBeat, unchangedGrab, "seated never remaps the independent upper-body grab/pull-down placement");
     assert.ok(snapshot.resolvedEvents.every((event) => !/^(squat$|weave_|obstacle$|bomb$)/u.test(event.authoredBeat.type)), "retaining upper-body knees does not restore avoidance hazards");
     assert.equal(snapshot.selectedVariant.ranked, false);
     assert.equal(snapshot.selectedVariant.localOnly, true);
@@ -1214,7 +1216,6 @@ async function verifyRuntimeAccessibility() {
   const kneeReset = kneeInstance.getSnapshot();
   assert.equal(kneeReset.selectedVariant.scoreIdentityHash.value, kneeDefaults.selectedVariant.scoreIdentityHash.value);
   kneeReset.resolvedEvents.forEach((event, index) => assert.equal(event.authoredBeat, kneeDefaults.resolvedEvents[index].authoredBeat, "reset restores exact authored knee-chart objects"));
-  assert.equal(authoredKnee.authoredBeat.spatialTarget.targetCell, 9, "seated remapping never mutates the authored knee target");
   assert.equal(canonical(paired), kneePackageBytes, "authored knee package bytes/hashes remain unchanged");
   kneeInstance.destroy();
 
