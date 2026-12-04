@@ -743,6 +743,6 @@ function validateEventModifierIdentity(beats, identity, authored) {
   }
 }
 /** @param {string} value */
-function contentHash(value) { return Object.freeze({ schema: "aerobeat/content_hash", version: 1, algorithm: "sha256", value }); }
+export function contentHash(value) { return Object.freeze({ schema: "aerobeat/content_hash", version: 1, algorithm: "sha256", value }); }
 /** @param {unknown} value @returns {unknown} */
 function cloneMutable(value) { if (Array.isArray(value)) return value.map(cloneMutable); if (isPlainDataRecord(value)) { const result = {}; for (const key of Object.keys(value)) result[key] = cloneMutable(value[key]); return result; } return value; }
