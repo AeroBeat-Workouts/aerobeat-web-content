@@ -22,13 +22,54 @@ const cue = { eventId: "drop-left", sourceCandidateId: "analysis-drop-1", action
 const compose = (actions = [cue], input = snapshot) => composeKneeTimedActions(input, actions);
 const result = await compose();
 assert.equal(await compose([], flowSnapshot), flowSnapshot, "empty cues preserve ordinary Flow exactly");
-await assert.rejects(() => compose([cue], flowSnapshot), { code: "knee_timed_action_invalid" });
+const flowResult = await compose([cue], flowSnapshot);
+assert.equal(flowResult.selectedVariant.mode, "flow");
+assert.equal(flowResult.selectedVariant.rulesetId, "flow_colliders_v1");
+assert.equal(flowResult.packageId, flowSnapshot.packageId);
+assert.equal(flowResult.lineage, flowSnapshot.lineage);
+assert.equal(flowResult.selectedVariant.chartId, flowSnapshot.selectedVariant.chartId);
+assert.equal(flowResult.selectedVariant.mapHash, flowSnapshot.selectedVariant.mapHash);
+assert.equal(flowResult.selectedVariant.ranked, false);
+assert.equal(flowResult.selectedVariant.localOnly, true);
+assert.deepEqual(flowResult.selectedVariant.modifierIds, ["knee_drop_upper_body_v1"]);
+assert.notDeepEqual(flowResult.selectedVariant.scoreIdentityHash, flowSnapshot.selectedVariant.scoreIdentityHash);
+assert.equal(flowResult.resolvedEvents.length, flowSnapshot.resolvedEvents.length + 1);
+const flowDrop = flowResult.resolvedEvents.find((event) => event.eventId === cue.eventId);
+assert.equal(canonicalJson(flowDrop), canonicalJson({
+  schema: "aerobeat/resolved_content_event", version: 3,
+  eventId: cue.eventId, sourceCandidateId: cue.sourceCandidateId,
+  variantId: flowResult.selectedVariant.variantId, chartId: flowSnapshot.selectedVariant.chartId,
+  type: cue.actionType, centerTimestampMs: cue.phases.contactMs,
+  endpointSide: cue.endpointSide, placement: cue.placement, hands: cue.hands, phases: cue.phases
+}));
+for (const event of flowSnapshot.resolvedEvents) {
+  const retained = flowResult.resolvedEvents.find((entry) => entry.eventId === event.eventId);
+  assert.equal(retained.authoredBeat, event.authoredBeat);
+  assert.deepEqual({ ...retained, variantId: event.variantId }, event, "ordinary Flow event geometry/timing/lineage are unchanged");
+}
+for (const event of flowResult.resolvedEvents) assert.equal(event.variantId, flowResult.selectedVariant.variantId);
+const flowPlan = flowResult.selectedVariant.provenance.timedActionPlanHash;
+assert.equal(flowPlan.value, await sha256Hex(canonicalJson({ packageId: flowSnapshot.packageId, chartId: flowSnapshot.selectedVariant.chartId, retainedOrdinaryEventIds: flowSnapshot.resolvedEvents.map((event) => event.eventId).sort(), actions: [cue] })));
+assert.equal(flowResult.selectedVariant.scoreIdentityHash.value, await sha256Hex(canonicalJson({ packageId: flowSnapshot.packageId, chartId: flowSnapshot.selectedVariant.chartId, baseVariantId: flowSnapshot.selectedVariant.variantId, baseScoreIdentityHash: flowSnapshot.selectedVariant.scoreIdentityHash, modifiers: ["knee_drop_upper_body_v1"], timedActionPlanHash: flowPlan, ranked: false })));
+assert.deepEqual(await compose([cue], flowSnapshot), flowResult, "real Flow composition is deterministic");
+for (const changed of [{ ...cue, hands: ["left"] }, { ...cue, phases: { ...cue.phases, recoveryEndMs: 1601 } }]) {
+  assert.notDeepEqual((await compose([changed], flowSnapshot)).selectedVariant.scoreIdentityHash, flowResult.selectedVariant.scoreIdentityHash);
+}
+await assert.rejects(() => compose([cue, cue], flowSnapshot), { code: "knee_timed_action_duplicate" });
+await assert.rejects(() => compose([{ ...cue, eventId: flowSnapshot.resolvedEvents[0].eventId }], flowSnapshot), { code: "knee_timed_action_duplicate" });
+await assert.rejects(() => compose([cue], flowResult), { code: "knee_timed_action_invalid" });
+for (const key of ["variantId", "chartId"]) {
+  const mismatched = { ...flowSnapshot, resolvedEvents: flowSnapshot.resolvedEvents.map((event, index) => index === 0 ? { ...event, [key]: "foreign" } : event) };
+  await assert.rejects(() => compose([cue], mismatched), { code: "knee_timed_action_invalid" });
+}
 for (const [mode, rulesetId] of [
   ["boxing", "boxing_collider_knee_v1"],
   ["boxing", "boxing_semantic_track_v1"],
   ["boxing", "boxing_hidden_v1"],
   ["flow", "boxing_collider_v1"],
-  ["flow", "boxing_collider_vr_v1"]
+  ["flow", "boxing_collider_vr_v1"],
+  ["boxing", "flow_colliders_v1"],
+  ["flow", "flow_grid_v2"]
 ]) {
   const unsupported = { ...snapshot, selectedVariant: { ...snapshot.selectedVariant, mode, rulesetId } };
   assert.equal(await compose([], unsupported), unsupported, "empty cues do not narrow ordinary content domains");
@@ -113,8 +154,8 @@ assert.equal(boxingResult.resolvedEvents.length, boxingSnapshot.resolvedEvents.l
 assert.equal(boxingResult.resolvedEvents.find((event) => event.eventId === cue.eventId).type, "knee_drop_left");
 assert.equal(JSON.parse(JSON.stringify(boxingResult)).selectedVariant.scoreIdentityHash.value, boxingResult.selectedVariant.scoreIdentityHash.value);
 // Exercise joint retention with real resolved one-hand notes and the actual helper.
-for (const hand of ["left", "right"]) {
-  await runtime.selectVariant(boxingVariant.variantId, { modifierIds: [`one_handed_${hand}`] });
+for (const variant of [flowSnapshot.selectedVariant, boxingVariant]) for (const hand of ["left", "right"]) {
+  await runtime.selectVariant(variant.variantId, { modifierIds: [`one_handed_${hand}`] });
   const oneHand = runtime.getSnapshot();
   const note = oneHand.resolvedEvents.find((event) => event.centerTimestampMs >= 1000);
   assert.ok(note, "real resolved note supplies the boundary clock");

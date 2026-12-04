@@ -28,7 +28,7 @@ export async function composeKneeTimedActions(snapshot, cues) {
   if (actions.length === 0) return snapshot;
   const base = snapshot.selectedVariant;
   if (!snapshot.packageId || !base || typeof base.variantId !== "string" || typeof base.chartId !== "string" || !base.scoreIdentityHash || !Array.isArray(base.modifierIds) || !Array.isArray(snapshot.resolvedEvents)) throw invalid("An ordinary selected snapshot is required");
-  if (base.mode !== "boxing" || !["boxing_collider_v1", "boxing_collider_vr_v1"].includes(String(base.rulesetId))) throw invalid("Knee drops require an ordinary Boxing collider or VR collider variant");
+  if (!(base.mode === "flow" && base.rulesetId === "flow_colliders_v1") && !(base.mode === "boxing" && ["boxing_collider_v1", "boxing_collider_vr_v1"].includes(String(base.rulesetId)))) throw invalid("Knee drops require an ordinary Flow collider or Boxing collider variant");
   if (base.modifierIds.includes(modifierId)) throw invalid("Compose from the ordinary selected snapshot, not an earlier knee composition");
   const eventIds = new Set(snapshot.resolvedEvents.map((event) => event.eventId));
   const candidateIds = new Set();

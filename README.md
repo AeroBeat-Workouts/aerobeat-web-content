@@ -95,7 +95,7 @@ Runtime selection also accepts `seated`, `one_handed_left`, `one_handed_right`, 
 
 - **Speed** is identity-only here: `speed_slow` and `speed_fast` leave every authored target, hazard and resolved timestamp/interval unchanged. Assembly maps slow/default/fast to authoritative audio rates 0.75/1/1.25; content never retimes the chart. Selecting slow and fast together fails atomically. Misses, tracking/safety pauses and judgement remain truthful and gameplay-owned.
 
-Canonical musical-sidecar knee drops use the public `transformMusicalKneeCues(cues, modifierIds)` **before** `composeKneeTimedActions(snapshot, cues)`, so composition hashes the transformed actions. Input cues must already pass the producer's validator. This is not a new schema or loading path, and legacy `knee_left/right` leg beats are not reinterpreted.
+Canonical musical-sidecar knee drops use the public `transformMusicalKneeCues(cues, modifierIds)` **before** `composeKneeTimedActions(snapshot, cues)`, so composition hashes the transformed actions. Input cues must already pass the producer's validator. Composition accepts the exact ordinary pairs Flow/`flow_colliders_v1`, Boxing/`boxing_collider_v1` and Boxing/`boxing_collider_vr_v1`; crossed mode/ruleset pairs remain invalid. This is not a new schema or loading path, and legacy `knee_left/right` leg beats are not reinterpreted.
 
 - Default, Seated and speed leave the exact cues unchanged. No beat or `authoredBeat` is invented, even inside BPM stops.
 - Mirror reflects endpoint/action/placement side and explicit hands. Event/source IDs and song-ms phases remain unchanged.
