@@ -2,6 +2,7 @@
 
 import { maximumAuthoredTimelineMs } from "@aerobeat/web-contracts";
 import { contentHash } from "./package-content.js";
+import { retainOneHandedTimedEvents } from "./runtime-modifiers.js";
 import { canonicalJson, cloneFrozenData, compareCodePoints, dataError, hasExactDataKeys, sha256Hex } from "./runtime-data.js";
 
 const modifierId = "knee_drop_upper_body_v1";
@@ -37,9 +38,23 @@ export async function composeKneeTimedActions(snapshot, cues) {
     eventIds.add(cue.eventId);
     candidateIds.add(cue.sourceCandidateId);
   }
-  const ordered = [...actions].sort((a, b) => a.phases.contactMs - b.phases.contactMs || compareCodePoints(a.eventId, b.eventId));
+  for (const event of snapshot.resolvedEvents) {
+    if (event.variantId !== base.variantId || event.chartId !== base.chartId) throw invalid("Ordinary events must bind the actual selected variant and chart");
+  }
+  const timed = actions.map((cue) => Object.freeze({
+    schema: "aerobeat/resolved_content_event", version: 3,
+    eventId: cue.eventId, sourceCandidateId: cue.sourceCandidateId,
+    variantId: base.variantId, chartId: base.chartId, type: cue.actionType,
+    centerTimestampMs: cue.phases.contactMs, endpointSide: cue.endpointSide,
+    placement: cue.placement, hands: cue.hands, phases: cue.phases
+  }));
+  const retained = retainOneHandedTimedEvents([...snapshot.resolvedEvents, ...timed], base.modifierIds);
+  const retainedIds = new Set(retained.map((event) => event.eventId));
+  const ordered = actions.filter((cue) => retainedIds.has(cue.eventId)).sort((a, b) => a.phases.contactMs - b.phases.contactMs || compareCodePoints(a.eventId, b.eventId));
+  if (ordered.length === 0) return snapshot;
+  const retainedOrdinaryEventIds = snapshot.resolvedEvents.filter((event) => retainedIds.has(event.eventId)).map((event) => String(event.eventId)).sort(compareCodePoints);
   const modifiers = Object.freeze([...new Set([...base.modifierIds, modifierId])].sort(compareCodePoints));
-  const planHash = contentHash(await sha256Hex(canonicalJson({ packageId: snapshot.packageId, chartId: base.chartId, actions: ordered })));
+  const planHash = contentHash(await sha256Hex(canonicalJson({ packageId: snapshot.packageId, chartId: base.chartId, retainedOrdinaryEventIds, actions: ordered })));
   const scoreHash = contentHash(await sha256Hex(canonicalJson({ packageId: snapshot.packageId, chartId: base.chartId, baseVariantId: base.variantId, baseScoreIdentityHash: base.scoreIdentityHash, modifiers, timedActionPlanHash: planHash, ranked: false })));
   const variantId = `${base.variantId}~knee-${scoreHash.value.slice(0, 12)}`;
   const priorProvenance = /** @type {DataRecord} */ (base.provenance ?? {});
@@ -53,18 +68,7 @@ export async function composeKneeTimedActions(snapshot, cues) {
       effectiveModifierIds: modifiers, timedActionPlanHash: planHash
     })
   });
-  const ordinary = snapshot.resolvedEvents.map((event) => {
-    if (event.variantId !== base.variantId || event.chartId !== base.chartId) throw invalid("Ordinary events must bind the actual selected variant and chart");
-    return Object.freeze({ ...event, variantId });
-  });
-  const timed = ordered.map((cue) => Object.freeze({
-    schema: "aerobeat/resolved_content_event", version: 3,
-    eventId: cue.eventId, sourceCandidateId: cue.sourceCandidateId,
-    variantId, chartId: base.chartId, type: cue.actionType,
-    centerTimestampMs: cue.phases.contactMs, endpointSide: cue.endpointSide,
-    placement: cue.placement, hands: cue.hands, phases: cue.phases
-  }));
-  const resolvedEvents = Object.freeze([...ordinary, ...timed].sort((a, b) => Number(a.centerTimestampMs) - Number(b.centerTimestampMs) || compareCodePoints(String(a.eventId), String(b.eventId))));
+  const resolvedEvents = Object.freeze(retained.map((event) => Object.freeze({ ...event, variantId })).sort((a, b) => Number(a.centerTimestampMs) - Number(b.centerTimestampMs) || compareCodePoints(String(a.eventId), String(b.eventId))));
   return Object.freeze({ ...snapshot, selectedVariant, resolvedEvents, ...(snapshot.renderEvents === undefined ? {} : { renderEvents: resolvedEvents }) });
 }
 

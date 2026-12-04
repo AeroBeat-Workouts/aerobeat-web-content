@@ -7,9 +7,10 @@ import {
   isThemeDescriptor,
   serviceIds
 } from "@aerobeat/web-contracts";
+import { validateMusicalVariantPackageBinding } from "@aerobeat/web-content-authoring/musical-variant-annotations";
 import { loadPackageAssets, normalizeAssetPath, parseAeroPackage, publicAssetSnapshots } from "./assets.js";
 import { composeRuntimeVariant, validateRuntimePackage } from "./package-content.js";
-import { canonicalJson, cloneFrozenData, compareCodePoints, dataError, dataProperty, diagnosticString, isPlainDataRecord } from "./runtime-data.js";
+import { canonicalJson, cloneFrozenData, compareCodePoints, dataError, dataProperty, diagnosticString, isPlainDataRecord, runtimePackageDataLimits } from "./runtime-data.js";
 
 /** @typedef {ReturnType<typeof createAeroContentRuntime>} AeroContentRuntime */
 /** @typedef {Readonly<Record<string, unknown>>} DataRecord */
@@ -72,6 +73,8 @@ export function createAeroContentRuntime(options = {}) {
   let reloadOptions = {};
   /** @type {DataRecord | null} */
   let loadedPackage = null;
+  /** @type {DataRecord | null} Package-bound sidecar, deliberately outside shared snapshots. */
+  let musicalVariants = null;
   /** @type {((beat:number)=>number) | null} */
   let loadedBeatToTimelineMs = null;
   /** @type {DataRecord | null} */
@@ -90,14 +93,14 @@ export function createAeroContentRuntime(options = {}) {
     /**
      * Load a direct package wrapper. Raw bytes remain private to this service.
      *
-     * @param {unknown} input Plain package or `{package, packageHash, assets}` wrapper.
+     * @param {unknown} input Plain package or `{package, packageHash?, assets, musicalVariants?}` wrapper.
      * @param {RuntimeLoadOptions} [loadOptions]
      */
     loadPackage(input, loadOptions = {}) {
       assertOpen();
       const normalizedOptions = normalizeLoadOptions(loadOptions);
       const wrapper = isPlainDataRecord(input) && Object.hasOwn(input, "package") ? input : { package: input, assets: normalizedOptions.assets ?? [] };
-      const loader = async () => ({ package: dataProperty(wrapper, "package"), packageHash: dataProperty(wrapper, "packageHash") ?? normalizedOptions.packageHash ?? null, assets: dataProperty(wrapper, "assets") ?? normalizedOptions.assets ?? [], baseUrl: normalizedOptions.baseUrl });
+      const loader = async () => ({ package: dataProperty(wrapper, "package"), packageHash: dataProperty(wrapper, "packageHash") ?? normalizedOptions.packageHash ?? null, assets: dataProperty(wrapper, "assets") ?? normalizedOptions.assets ?? [], musicalVariants: dataProperty(wrapper, "musicalVariants"), baseUrl: normalizedOptions.baseUrl });
       return startLoad(loader, Object.freeze({ kind: "direct", id: "direct-package" }), normalizedOptions);
     },
     /**
@@ -113,7 +116,7 @@ export function createAeroContentRuntime(options = {}) {
       const loader = async () => {
         const value = await fetchPackageJson(normalizedUrl, activeAbort.signal);
         const wrapper = isPlainDataRecord(value) && Object.hasOwn(value, "package") ? value : { package: value, assets: normalizedOptions.assets ?? [] };
-        return { package: dataProperty(wrapper, "package"), packageHash: dataProperty(wrapper, "packageHash") ?? normalizedOptions.packageHash ?? null, assets: dataProperty(wrapper, "assets") ?? normalizedOptions.assets ?? [], baseUrl: normalizedUrl };
+        return { package: dataProperty(wrapper, "package"), packageHash: dataProperty(wrapper, "packageHash") ?? normalizedOptions.packageHash ?? null, assets: dataProperty(wrapper, "assets") ?? normalizedOptions.assets ?? [], musicalVariants: dataProperty(wrapper, "musicalVariants"), baseUrl: normalizedUrl };
       };
       return startLoad(loader, Object.freeze({ kind: "external_url", id: normalizedUrl }), normalizedOptions);
     },
@@ -149,13 +152,15 @@ export function createAeroContentRuntime(options = {}) {
           if (!(bytes instanceof Uint8Array)) throw dataError("persistence_asset_invalid", "Persistence resolver returned invalid asset bytes");
           loadedAssets.push({ path, hash: dataProperty(declarations, path), bytes });
         }
-        return { package: dataProperty(loaded, "package"), packageHash: handle.packageHash, assets: loadedAssets, baseUrl: undefined };
+        return { package: dataProperty(loaded, "package"), packageHash: handle.packageHash, assets: loadedAssets, musicalVariants: dataProperty(loaded, "musicalVariants"), baseUrl: undefined };
       };
       return startLoad(loader, Object.freeze({ kind: "persistence_handle", id: `${handle.namespace}:${handle.key}`, handle }), normalizedOptions);
     },
     /** Revalidate a locally regenerated package against the existing verified audio without reload/fetch. */
     async replaceBoxingPackage(input) {
       assertReady();
+      // Rejected regeneration must not leave plans for targets it attempted to replace.
+      musicalVariants = null;
       if (playbackState === "running") throw dataError("boxing_reprocess_running", "Pause gameplay before replacing authored Boxing targets");
       if (!isPlainDataRecord(input)) throw dataError("content_source_invalid", "Replacement package wrapper is invalid");
       const localGeneration = generation;
@@ -171,6 +176,8 @@ export function createAeroContentRuntime(options = {}) {
       const resolved = target && previousModifiers.length ? await composeRuntimeVariant(target, previousModifiers, String(packageId)) : target;
       checkGeneration(localGeneration);
       const nextEvents = resolved ? timelineFor(resolved, validated.beatToTimelineMs) : Object.freeze([]);
+      const nextMusicalVariants = boundMusicalVariants(dataProperty(input, "musicalVariants"), validated.package, validated.packageHash);
+      musicalVariants = nextMusicalVariants;
       loadedPackage = validated.package; loadedBeatToTimelineMs = validated.beatToTimelineMs; spawnTiming = validated.spawnTiming; packageHash = validated.packageHash;
       variantById = new Map(validated.variants.map((variant) => [variant.variantId, variant])); composedVariants.clear();
       if (resolved && resolved !== target) composedVariants.set(`${target.variantId}|${[...previousModifiers].sort().join(",")}`, resolved);
@@ -397,6 +404,8 @@ export function createAeroContentRuntime(options = {}) {
       return Uint8Array.from(asset.bytes);
     },
     getSnapshot() { return snapshot; },
+    /** Return deeply frozen, validated package-bound plans, or null outside readiness. */
+    getMusicalVariants() { return snapshot.state === "ready" ? musicalVariants : null; },
     getCapabilities() { return aeroContentRuntimeCapabilities; },
     /** @param {(value: typeof snapshot) => void} listener */
     subscribe(listener) {
@@ -447,9 +456,11 @@ export function createAeroContentRuntime(options = {}) {
       if (suggestedBackground?.url && !declarations.some((entry) => isPlainDataRecord(entry) && entry.url === suggestedBackground.url)) declarations.push({ path: pathFromUrl(suggestedBackground.url), kind: "background", url: suggestedBackground.url, hash: suggestedBackground.hash, critical: false });
       const packageResult = await validateRuntimePackage(packageValue, { declaredPackageHash: raw.packageHash ?? null, supportedRulesetIds: runtimeOptions.supportedRulesetIds, supportedRecipeIds: runtimeOptions.supportedRecipeIds });
       checkCurrent(localGeneration, localAbort.signal);
+      const nextMusicalVariants = boundMusicalVariants(raw.musicalVariants, packageResult.package, packageResult.packageHash);
       const loadedAssets = await loadPackageAssets(declarations, { fetch: runtimeOptions.fetch, baseUrl: typeof raw.baseUrl === "string" ? raw.baseUrl : loadOptions.baseUrl, signal: localAbort.signal, timeoutMs: runtimeOptions.timeoutMs, maximumAssetBytes: runtimeOptions.maximumAssetBytes });
       checkCurrent(localGeneration, localAbort.signal);
       verifyPackageAudio(packageResult.song, loadedAssets);
+      musicalVariants = nextMusicalVariants;
       loadedPackage = packageResult.package; loadedBeatToTimelineMs = packageResult.beatToTimelineMs; spawnTiming = packageResult.spawnTiming; packageId = packageResult.packageId; packageHash = packageResult.packageHash; contentLineage = publicContentLineage(packageResult.source); assets = loadedAssets;
       variantById = new Map(packageResult.variants.map((variant) => [variant.variantId, variant])); composedVariants.clear();
       selectedVariant = packageResult.variants.find((variant) => variant.mode === "flow") ?? packageResult.variants[0] ?? null;
@@ -507,7 +518,7 @@ export function createAeroContentRuntime(options = {}) {
     const charts = [...siblingSet.charts.values()].sort((left, right) => rank(left.difficulty) - rank(right.difficulty) || compareCodePoints(left.difficulty, right.difficulty));
     return Object.freeze({ songId: siblingSet.songId, activeDifficulty: siblingSet.activeDifficulty, charts: Object.freeze(charts.map((chart) => Object.freeze({ difficulty: chart.difficulty, packageId: chart.packageId, packageHash: chart.packageHash, variants: Object.freeze(chart.variants.map(publicVariant)) }))) });
   }
-  function clearLoaded() { siblingSet = null; assets = []; variantById.clear(); composedVariants.clear(); selectedVariant = null; resolvedEvents = Object.freeze([]); renderEvents = Object.freeze([]); loadedPackage = null; loadedBeatToTimelineMs = null; spawnTiming = null; packageId = null; packageHash = null; contentLineage = null; themeSnapshot = null; backgroundSnapshot = fallbackBackground(); playbackState = "idle"; playbackPositionMs = 0; judgedEventIds.clear(); activeEventIds.clear(); }
+  function clearLoaded() { musicalVariants = null; siblingSet = null; assets = []; variantById.clear(); composedVariants.clear(); selectedVariant = null; resolvedEvents = Object.freeze([]); renderEvents = Object.freeze([]); loadedPackage = null; loadedBeatToTimelineMs = null; spawnTiming = null; packageId = null; packageHash = null; contentLineage = null; themeSnapshot = null; backgroundSnapshot = fallbackBackground(); playbackState = "idle"; playbackPositionMs = 0; judgedEventIds.clear(); activeEventIds.clear(); }
   /** @param {readonly DataRecord[]} events @param {RuntimeVariant | null} variant */
   function setResolvedEvents(events, variant) { resolvedEvents = events; renderEvents = variant ? events : Object.freeze([]); }
   function requireTimingMapper() { if (!loadedBeatToTimelineMs) throw dataError("song_timing_invalid", "Validated song timing is unavailable"); return loadedBeatToTimelineMs; }
@@ -565,6 +576,17 @@ export function createAeroContentRuntime(options = {}) {
       signal.removeEventListener("abort", abort);
     }
   }
+}
+
+/** Clone before retaining so caller mutation never changes a validated sidecar.
+ * @param {unknown} value @param {DataRecord} packageRecord @param {Readonly<Record<string, unknown>>} hash
+ * @returns {DataRecord | null}
+ */
+function boundMusicalVariants(value, packageRecord, hash) {
+  if (value === undefined) return null;
+  const frozen = /** @type {DataRecord} */ (cloneFrozenData(value, runtimePackageDataLimits));
+  validateMusicalVariantPackageBinding(frozen, packageRecord, `sha256:${hash.value}`);
+  return frozen;
 }
 
 /** @typedef {{signal?: AbortSignal, assets?: readonly unknown[], assetHashes?: Readonly<Record<string, unknown>>, packageHash?: unknown, baseUrl?: string, defaultTheme?: unknown, playlistTheme?: unknown, athleteTheme?: unknown, hostTheme?: unknown, defaultBackground?: unknown, playlistBackground?: unknown, athleteBackground?: unknown, hostBackground?: unknown}} RuntimeLoadOptions */

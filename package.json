@@ -20,7 +20,7 @@
     "check:components": "node scripts/validate-component-rules.js",
     "check:console": "node scripts/validate-playwright-console-noise.js",
     "test": "npm run check && npm run test:unit",
-    "test:unit": "node scripts/validate-content-runtime.js && node scripts/validate-sibling-charts.js",
+    "test:unit": "node scripts/validate-content-runtime.js && node scripts/validate-sibling-charts.js && node scripts/validate-musical-sidecar.js && node scripts/validate-musical-transport-integration.js",
     "test:browser": "npm run check:console && node scripts/validate-browser-runtime.js",
     "demo": "npm --prefix .testbed run demo",
     "testbed:serve": "npm --prefix .testbed run serve",
@@ -34,6 +34,7 @@
     "playwright": "^1.55.0"
   },
   "dependencies": {
-    "@aerobeat/web-hash": "file:../aerobeat-web-hash"
+    "@aerobeat/web-hash": "file:../aerobeat-web-hash",
+    "@aerobeat/web-content-authoring": "file:../aerobeat-web-content-authoring"
   }
 }

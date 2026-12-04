@@ -10,6 +10,7 @@ export {
 export { aeroContentRuntimeCapabilities, createAeroContentRuntime } from "./content-runtime.js";
 export { assertCurrentFlowRulesetBinding, composeRuntimeVariant, validateRuntimePackage } from "./package-content.js";
 export { composeKneeTimedActions } from "./knee-timed-actions.js";
+export { retainOneHandedTimedEvents, transformMusicalKneeCues } from "./runtime-modifiers.js";
 
 /** @type {"aero.content.library"} */
 export const aeroContentServiceId = serviceIds.contentLibrary;

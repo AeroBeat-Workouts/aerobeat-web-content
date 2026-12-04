@@ -13,6 +13,8 @@ import {
   createAeroContentRuntime,
   createAuthoredBeatToTimelineMs,
   maximumAuthoredTimelineMs,
+  retainOneHandedTimedEvents,
+  transformMusicalKneeCues,
   validateRuntimePackage
 } from "../src/index.js";
 import { maximumObstaclesPerChart } from "@aerobeat/web-contracts/obstacle-contracts";
@@ -946,10 +948,162 @@ for (const crossing of ["reversed_left", "reversed_right", "crossed_flag", "cros
   assert.equal(backToFlow.resolvedEvents.some((event) => event.variantId === boxingModeVariant.variantId), false, "no old-Boxing beat survives a Boxing -> Flow mode switch");
 }
 
+await verifyMusicalKneeCueModifiers();
 await verifyRuntimeAccessibility();
 await verifyRuntimeIdentityOnlyModifiers();
 await verifyRuntimeHazardChoices();
 console.log("Content runtime unit checks passed.");
+
+async function verifyMusicalKneeCueModifiers() {
+  // Captured from @aerobeat/web-content-authoring 8919a38a40227df573649605552d26002ece2953:
+  // public musical-variant-planner bakeMusicalKneePlan -> musical-variant-annotations
+  // validateMusicalKneePlan(plan, 20000). Drops use strength .8/confidence .7 and
+  // reasons ["sustained_energy_release"], sections/activity empty; no beat mapper.
+  // Both: contacts [3.317, 7.3] seconds, durations [500,700,300,800] ms.
+  // Singletons: [1,1.25,1.599,1.85,2.45] seconds, all four durations 50 ms.
+  const twoHand = /** @type {const} */ ([
+    { eventId: "knee:left+right:drop:drop-0", sourceCandidateId: "drop-0", hands: ["left", "right"], endpointSide: "left", actionType: "knee_drop_left", placement: { kind: "calibrated_upper_reach", side: "left" }, phases: { prepareStartMs: 1817, holdStartMs: 2317, descentStartMs: 3017, contactMs: 3317, recoveryEndMs: 4117 } },
+    { eventId: "knee:left+right:drop:drop-1", sourceCandidateId: "drop-1", hands: ["left", "right"], endpointSide: "right", actionType: "knee_drop_right", placement: { kind: "calibrated_upper_reach", side: "right" }, phases: { prepareStartMs: 5800, holdStartMs: 6300, descentStartMs: 7000, contactMs: 7300, recoveryEndMs: 8100 } }
+  ]);
+  const left = /** @type {const} */ ([
+    { eventId: "knee:left:drop:drop-0", sourceCandidateId: "drop-0", hands: ["left"], endpointSide: "left", actionType: "knee_drop_left", placement: { kind: "calibrated_upper_reach", side: "left" }, phases: { prepareStartMs: 850, holdStartMs: 900, descentStartMs: 950, contactMs: 1000, recoveryEndMs: 1050 } },
+    { eventId: "knee:left:drop:drop-1", sourceCandidateId: "drop-1", hands: ["left"], endpointSide: "left", actionType: "knee_drop_left", placement: { kind: "calibrated_upper_reach", side: "left" }, phases: { prepareStartMs: 1100, holdStartMs: 1150, descentStartMs: 1200, contactMs: 1250, recoveryEndMs: 1300 } },
+    { eventId: "knee:left:drop:drop-2", sourceCandidateId: "drop-2", hands: ["left"], endpointSide: "left", actionType: "knee_drop_left", placement: { kind: "calibrated_upper_reach", side: "left" }, phases: { prepareStartMs: 1449, holdStartMs: 1499, descentStartMs: 1549, contactMs: 1599, recoveryEndMs: 1649 } },
+    { eventId: "knee:left:drop:drop-3", sourceCandidateId: "drop-3", hands: ["left"], endpointSide: "left", actionType: "knee_drop_left", placement: { kind: "calibrated_upper_reach", side: "left" }, phases: { prepareStartMs: 1700, holdStartMs: 1750, descentStartMs: 1800, contactMs: 1850, recoveryEndMs: 1900 } },
+    { eventId: "knee:left:drop:drop-4", sourceCandidateId: "drop-4", hands: ["left"], endpointSide: "left", actionType: "knee_drop_left", placement: { kind: "calibrated_upper_reach", side: "left" }, phases: { prepareStartMs: 2300, holdStartMs: 2350, descentStartMs: 2400, contactMs: 2450, recoveryEndMs: 2500 } }
+  ]);
+  const right = /** @type {const} */ ([
+    { eventId: "knee:right:drop:drop-0", sourceCandidateId: "drop-0", hands: ["right"], endpointSide: "right", actionType: "knee_drop_right", placement: { kind: "calibrated_upper_reach", side: "right" }, phases: { prepareStartMs: 850, holdStartMs: 900, descentStartMs: 950, contactMs: 1000, recoveryEndMs: 1050 } },
+    { eventId: "knee:right:drop:drop-1", sourceCandidateId: "drop-1", hands: ["right"], endpointSide: "right", actionType: "knee_drop_right", placement: { kind: "calibrated_upper_reach", side: "right" }, phases: { prepareStartMs: 1100, holdStartMs: 1150, descentStartMs: 1200, contactMs: 1250, recoveryEndMs: 1300 } },
+    { eventId: "knee:right:drop:drop-2", sourceCandidateId: "drop-2", hands: ["right"], endpointSide: "right", actionType: "knee_drop_right", placement: { kind: "calibrated_upper_reach", side: "right" }, phases: { prepareStartMs: 1449, holdStartMs: 1499, descentStartMs: 1549, contactMs: 1599, recoveryEndMs: 1649 } },
+    { eventId: "knee:right:drop:drop-3", sourceCandidateId: "drop-3", hands: ["right"], endpointSide: "right", actionType: "knee_drop_right", placement: { kind: "calibrated_upper_reach", side: "right" }, phases: { prepareStartMs: 1700, holdStartMs: 1750, descentStartMs: 1800, contactMs: 1850, recoveryEndMs: 1900 } },
+    { eventId: "knee:right:drop:drop-4", sourceCandidateId: "drop-4", hands: ["right"], endpointSide: "right", actionType: "knee_drop_right", placement: { kind: "calibrated_upper_reach", side: "right" }, phases: { prepareStartMs: 2300, holdStartMs: 2350, descentStartMs: 2400, contactMs: 2450, recoveryEndMs: 2500 } }
+  ]);
+  for (const cues of [twoHand, left, right]) {
+    for (const cue of cues) {
+      Object.freeze(cue.hands); Object.freeze(cue.placement); Object.freeze(cue.phases); Object.freeze(cue);
+    }
+    Object.freeze(cues);
+    const bytes = JSON.stringify(cues);
+    for (const modifierIds of [[], ["seated"], ["speed_slow"], ["speed_fast"], ["no_bombs"], ["no_obstacles"], ["no_squats"], ["no_weaves"], ["seated", "speed_slow"], ["seated", "speed_fast", "no_obstacles", "no_bombs"]]) {
+      const unchanged = await transformMusicalKneeCues(cues, modifierIds);
+      assert.equal(unchanged, cues, "default, seated, speed and hazard choices preserve the exact knee array");
+      unchanged.forEach((cue, index) => {
+        assert.equal(cue, cues[index], "no-op preserves each authored cue object");
+        assert.equal(cue.phases, cues[index].phases, "no-op preserves all five exact phase timestamps");
+      });
+    }
+    const mirrored = await transformMusicalKneeCues(cues, ["mirror"]);
+    assert.equal(mirrored.length, cues.length);
+    mirrored.forEach((cue, index) => {
+      const authored = cues[index];
+      const side = authored.endpointSide === "left" ? "right" : "left";
+      assert.deepEqual(cue, { ...authored, endpointSide: side, actionType: `knee_drop_${side}`,
+        placement: { kind: "calibrated_upper_reach", side },
+        hands: authored.hands.length === 2 ? ["left", "right"] : [authored.hands[0] === "left" ? "right" : "left"] },
+      "mirror reflects canonical placement/hands while preserving eventId, sourceCandidateId and every phase");
+      assert.deepEqual(Object.keys(cue).sort(), ["eventId", "sourceCandidateId", "hands", "endpointSide", "actionType", "placement", "phases"].sort(), "no invented start/authoredBeat or chart binding");
+    });
+    assert.deepEqual(await transformMusicalKneeCues(mirrored, ["mirror"]), cues, "mirror is an involution including source lineage");
+    assert.deepEqual(await transformMusicalKneeCues(cues, ["seated", "mirror", "speed_fast"]), mirrored, "seated and speed never alter mirrored phases or calibrated reach");
+    for (const hand of ["left", "right"]) {
+      const expected = cues === (hand === "left" ? left : right) ? cues : [];
+      for (const modifierIds of [[`one_handed_${hand}`], ["seated", `one_handed_${hand}`, "speed_slow"]]) {
+        const retained = await transformMusicalKneeCues(cues, modifierIds);
+        assert.deepEqual(retained, expected, "only matching authored singletons survive; two-hand/unmatched cues are dropped, never reduced or remapped");
+        retained.forEach((cue, index) => assert.equal(cue, cues[index], "singleton filtering never pre-thins or rewrites eligible cues before joint recovery"));
+      }
+    }
+    assert.equal(await transformMusicalKneeCues(cues, []), cues, "defaults remain the original authored array after all transforms");
+    assert.equal(JSON.stringify(cues), bytes, "frozen authored cue bytes are never rewritten");
+  }
+  await verifyCombinedOneHandedRecovery(left);
+}
+
+/** @param {Parameters<typeof transformMusicalKneeCues>[0]} denseCues */
+async function verifyCombinedOneHandedRecovery(denseCues) {
+  // Same actual producer/pin and 50ms durations as above; each joint-* candidate
+  // is baked/validated alone, except [11049,11250], also validated as one plan.
+  const jointCues = /** @type {const} */ ([
+    { eventId: "knee:left:drop:joint-10500", sourceCandidateId: "joint-10500", hands: ["left"], endpointSide: "left", actionType: "knee_drop_left", placement: { kind: "calibrated_upper_reach", side: "left" }, phases: { prepareStartMs: 10350, holdStartMs: 10400, descentStartMs: 10450, contactMs: 10500, recoveryEndMs: 10550 } },
+    { eventId: "knee:left:drop:joint-10650", sourceCandidateId: "joint-10650", hands: ["left"], endpointSide: "left", actionType: "knee_drop_left", placement: { kind: "calibrated_upper_reach", side: "left" }, phases: { prepareStartMs: 10500, holdStartMs: 10550, descentStartMs: 10600, contactMs: 10650, recoveryEndMs: 10700 } },
+    { eventId: "knee:left:drop:joint-11049", sourceCandidateId: "joint-11049", hands: ["left"], endpointSide: "left", actionType: "knee_drop_left", placement: { kind: "calibrated_upper_reach", side: "left" }, phases: { prepareStartMs: 10899, holdStartMs: 10949, descentStartMs: 10999, contactMs: 11049, recoveryEndMs: 11099 } },
+    { eventId: "knee:left:drop:joint-11050", sourceCandidateId: "joint-11050", hands: ["left"], endpointSide: "left", actionType: "knee_drop_left", placement: { kind: "calibrated_upper_reach", side: "left" }, phases: { prepareStartMs: 10900, holdStartMs: 10950, descentStartMs: 11000, contactMs: 11050, recoveryEndMs: 11100 } },
+    { eventId: "knee:left:drop:joint-11250", sourceCandidateId: "joint-11250", hands: ["left"], endpointSide: "left", actionType: "knee_drop_left", placement: { kind: "calibrated_upper_reach", side: "left" }, phases: { prepareStartMs: 11100, holdStartMs: 11150, descentStartMs: 11200, contactMs: 11250, recoveryEndMs: 11300 } },
+    { eventId: "knee:left:drop:joint-12051", sourceCandidateId: "joint-12051", hands: ["left"], endpointSide: "left", actionType: "knee_drop_left", placement: { kind: "calibrated_upper_reach", side: "left" }, phases: { prepareStartMs: 11901, holdStartMs: 11951, descentStartMs: 12001, contactMs: 12051, recoveryEndMs: 12101 } },
+    { eventId: "knee:left:drop:joint-12050", sourceCandidateId: "joint-12050", hands: ["left"], endpointSide: "left", actionType: "knee_drop_left", placement: { kind: "calibrated_upper_reach", side: "left" }, phases: { prepareStartMs: 11900, holdStartMs: 11950, descentStartMs: 12000, contactMs: 12050, recoveryEndMs: 12100 } }
+  ]);
+  for (const cue of jointCues) {
+    Object.freeze(cue.hands); Object.freeze(cue.placement); Object.freeze(cue.phases); Object.freeze(cue);
+  }
+  Object.freeze(jointCues);
+  const sourceBytes = JSON.stringify([paired, jointCues, denseCues]);
+  const instance = createAeroContentRuntime();
+  await instance.loadPackage({ package: paired, assets: [{ path: "song.ogg", bytes: audioBytes }] });
+  await instance.selectVariant(noKneeChart.chartId, { modifierIds: ["one_handed_left"] });
+  const snapshot = instance.getSnapshot();
+  const snapshotBytes = JSON.stringify(snapshot);
+  const note = snapshot.resolvedEvents.find((event) => event.centerTimestampMs === 10500);
+  const next = snapshot.resolvedEvents.find((event) => event.centerTimestampMs === 12500);
+  assert.ok(note && next, "actual one-handed Boxing loader fixture supplies the unchanged 10500/12500 demands");
+  // Project actual producer cues into the documented v3 timed-action record
+  // shape, retaining their exact nested data; this tests the public filter only,
+  // not composer hashing, transport, or a fabricated authoredBeat.
+  /** @param {Parameters<typeof transformMusicalKneeCues>[0][number]} cue */
+  const timed = (cue) => Object.freeze({
+    schema: "aerobeat/resolved_content_event", version: 3,
+    eventId: cue.eventId, sourceCandidateId: cue.sourceCandidateId,
+    variantId: snapshot.selectedVariant.variantId, chartId: snapshot.selectedVariant.chartId,
+    type: cue.actionType, centerTimestampMs: cue.phases.contactMs,
+    endpointSide: cue.endpointSide, placement: cue.placement, hands: cue.hands, phases: cue.phases
+  });
+  const [overlap, tie, after399, after400, later, before399, before400] = jointCues.map(timed);
+  /** @param {readonly Readonly<Record<string, unknown>>[]} input @param {readonly Readonly<Record<string, unknown>>[]} expected @param {string} label */
+  function check(input, expected, label) {
+    for (const records of [Object.freeze([...input]), Object.freeze([...input].reverse())]) {
+      const before = JSON.stringify(records);
+      for (const modifierIds of [["one_handed_left"], ["seated", "one_handed_left", "speed_fast"], ["one_handed_right"]]) {
+        const actual = retainOneHandedTimedEvents(records, modifierIds);
+        assert.deepEqual(actual, expected, label);
+        actual.forEach((event, index) => assert.equal(event, expected[index], "retained whole records keep exact input identity"));
+      }
+      for (const modifierIds of [[], ["seated"], ["speed_slow"], ["knee_drop_upper_body_v1"], ["seated", "speed_fast"]]) {
+        assert.equal(retainOneHandedTimedEvents(records, modifierIds), records, "without global one-hand the exact array is unchanged");
+      }
+      assert.equal(JSON.stringify(records), before, "filter never sorts or mutates its input array/records");
+    }
+  }
+  check([note, overlap, next], [overlap, next], "cue preparation starts before the 10500 ordinary demand, which drops whole");
+  check([note, after399, next], [note, next], "399ms from ordinary contact to knee preparation rejects the whole cue");
+  check([note, after400, next], [note, after400, next], "exact 400ms from ordinary contact to preparation keeps the cue");
+  check([note, before399, next], [note, before399], "399ms from knee recovery to next ordinary contact rejects the note");
+  check([note, before400, next], [note, before400, next], "exact 400ms from recovery to next contact keeps the note");
+  assert.equal(tie.phases.prepareStartMs, note.centerTimestampMs);
+  assert.ok(note.eventId < tie.eventId, "real ordinary event wins lexicographic eventId tie at equal occupied start");
+  check([tie, note, next], [note, next], "equal starts use deterministic eventId ordering, not input/contact order");
+  const pair = Object.freeze([jointCues[2], jointCues[4]]);
+  const eligible = await transformMusicalKneeCues(pair, ["one_handed_left"]);
+  assert.deepEqual(eligible, pair, "both actual non-overlapping producer cues reach joint recovery without pre-thinning");
+  eligible.forEach((cue, index) => assert.equal(cue, pair[index]));
+  const pairEvents = eligible.map(timed);
+  check([note, ...pairEvents, next], [note, pairEvents[1], next], "first cue rejected by ordinary note must not suppress the later eligible cue");
+  const dense = denseCues.map(timed);
+  check(dense, [dense[0], dense[3], dense[4]], "cue-to-cue 400ms recovery runs once in the combined filter");
+  assert.equal(dense[2].phases.prepareStartMs - dense[0].phases.recoveryEndMs, 399);
+  assert.equal(dense[4].phases.prepareStartMs - dense[3].phases.recoveryEndMs, 400);
+  // Real loaded Flow held events exercise only the generic filter's ordinary
+  // interval handling; no knee/Flow composer domain is introduced.
+  const heldFollower = segmentedRuntime.getSnapshot().resolvedEvents.find((event) => event.centerTimestampMs === 1375);
+  assert.ok(heldFollower, "actual segmented loader supplies the ordinary 1375ms demand");
+  assert.equal(heldFollower.centerTimestampMs - arcEvent.intervalEndTimestampMs, 175);
+  check([arcEvent, heldFollower], [arcEvent], "ordinary held demand reserves through intervalEnd, not its center");
+  assert.equal(burstEvent.centerTimestampMs - arcEvent.intervalEndTimestampMs, 400);
+  check([arcEvent, burstEvent], [arcEvent, burstEvent], "actual held intervals retain the exact inclusive 400ms recovery boundary");
+  assert.equal(JSON.stringify(snapshot), snapshotBytes, "actual selected loader snapshot is never rewritten");
+  assert.equal(instance.getSnapshot(), snapshot, "helper never republishes or replaces the loader snapshot");
+  assert.equal(JSON.stringify([paired, jointCues, denseCues]), sourceBytes, "source package and frozen authored cue bytes remain exact");
+  instance.destroy();
+}
 
 async function verifyRuntimeHazardChoices() {
   const fixture = structuredClone(intervalPackage);
@@ -1115,7 +1269,6 @@ async function verifyRuntimeAccessibility() {
       }
       if (modifierIds.includes("seated")) {
         for (const beat of beats) {
-          if (beat.type.startsWith("knee_")) continue;
           for (const cell of [beat.placement, beat.startPlacement, beat.endPlacement, beat.tailPlacement, beat.spatialTarget?.targetCell, beat.guardTarget?.leftCell, beat.guardTarget?.rightCell].filter((value) => value !== undefined)) assert.ok([5, 6].includes(cell), "seated targets remain in middle-row inner cells");
           if (beat.spatialTarget) assert.ok(beat.spatialTarget.acceptedSubcells.every((cell) => [18, 19, 20, 21, 26, 27, 28, 29].includes(cell)), "seated accepted subcells stay inside cells 5/6");
         }
@@ -1175,49 +1328,8 @@ async function verifyRuntimeAccessibility() {
   assert.equal(canonical(fixture), originalBytes, "runtime choices never rewrite hash-bound package bytes");
   instance.destroy();
 
-  const kneeInstance = createAeroContentRuntime();
-  await kneeInstance.loadPackage({ package: paired, assets: [{ path: "song.ogg", bytes: audioBytes }] });
-  await kneeInstance.selectVariant(kneeChart.chartId);
-  const kneeDefaults = kneeInstance.getSnapshot();
-  const authoredKnee = kneeDefaults.resolvedEvents.find((event) => event.authoredBeat.type === "knee_left");
-  assert.ok(authoredKnee, "fixture must contain a real authored knee event");
-  const kneePackageBytes = canonical(paired);
-  const kneeBase = pairedResult.variants.find((variant) => variant.chartId === kneeChart.chartId);
-  assert.ok(kneeBase);
-  for (const modifierIds of [["seated"], ["seated", "speed_slow"], ["seated", "speed_fast"], ["seated", "mirror"]]) {
-    await kneeInstance.selectVariant(kneeChart.chartId, { modifierIds });
-    const snapshot = kneeInstance.getSnapshot();
-    const mirrored = modifierIds.includes("mirror");
-    const retainedKnee = snapshot.resolvedEvents.find((event) => event.authoredBeat.type === (mirrored ? "knee_right" : "knee_left"));
-    assert.ok(retainedKnee, "seated preserves the upper-body grab/pull-down knee demand");
-    assert.equal(retainedKnee.centerTimestampMs, authoredKnee.centerTimestampMs, "seated and speed never retime the retained knee");
-    assert.equal(retainedKnee.authoredBeat.start, authoredKnee.authoredBeat.start);
-    assert.equal(retainedKnee.authoredBeat.eventId, authoredKnee.authoredBeat.eventId);
-    assert.deepEqual(retainedKnee.authoredBeat.sourceEventIds, authoredKnee.authoredBeat.sourceEventIds);
-    const withoutSeated = await composeRuntimeVariant(kneeBase, modifierIds.filter((id) => id !== "seated"), kneeDefaults.packageId);
-    const unchangedGrab = withoutSeated.chart.beats.find((beat) => beat.eventId === authoredKnee.authoredBeat.eventId);
-    assert.deepEqual(retainedKnee.authoredBeat, unchangedGrab, "seated never remaps the independent upper-body grab/pull-down placement");
-    assert.ok(snapshot.resolvedEvents.every((event) => !/^(squat$|weave_|obstacle$|bomb$)/u.test(event.authoredBeat.type)), "retaining upper-body knees does not restore avoidance hazards");
-    assert.equal(snapshot.selectedVariant.ranked, false);
-    assert.equal(snapshot.selectedVariant.localOnly, true);
-    assert.notEqual(snapshot.selectedVariant.scoreIdentityHash.value, kneeDefaults.selectedVariant.scoreIdentityHash.value);
-  }
-  for (const hand of ["left", "right"]) for (const seated of [false, true]) {
-    const modifierIds = [...(seated ? ["seated"] : []), `one_handed_${hand}`];
-    await kneeInstance.selectVariant(kneeChart.chartId, { modifierIds });
-    assert.equal(kneeInstance.getSnapshot().resolvedEvents.some((event) => event.authoredBeat.type.startsWith("knee_")), false, "one-handed still excludes the two-hand knee demand, including when seated");
-    if (seated) {
-      const nested = await composeRuntimeVariant(await composeRuntimeVariant(kneeBase, ["seated"], kneeDefaults.packageId), [`one_handed_${hand}`], kneeDefaults.packageId);
-      const direct = await composeRuntimeVariant(kneeBase, modifierIds, kneeDefaults.packageId);
-      assert.deepEqual(nested, direct, "adding one-handed to retained seated knees recomposes from the immutable root");
-    }
-  }
-  await kneeInstance.selectVariant(kneeChart.chartId);
-  const kneeReset = kneeInstance.getSnapshot();
-  assert.equal(kneeReset.selectedVariant.scoreIdentityHash.value, kneeDefaults.selectedVariant.scoreIdentityHash.value);
-  kneeReset.resolvedEvents.forEach((event, index) => assert.equal(event.authoredBeat, kneeDefaults.resolvedEvents[index].authoredBeat, "reset restores exact authored knee-chart objects"));
-  assert.equal(canonical(paired), kneePackageBytes, "authored knee package bytes/hashes remain unchanged");
-  kneeInstance.destroy();
+  // Musical knee modifier semantics are covered by verifyMusicalKneeCueModifiers
+  // using actual phase-plan cues, not the legacy knee_left/right chart schema.
 
   for (const segmented of [false, true]) {
     const dense = structuredClone(basePackage);

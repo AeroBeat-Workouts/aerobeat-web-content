@@ -1,9 +1,70 @@
 // @ts-check
 
-import { canonicalJson, dataError, isPlainDataRecord } from "./runtime-data.js";
+import { canonicalJson, compareCodePoints, dataError, isPlainDataRecord } from "./runtime-data.js";
 
 /** Runtime selection only: never use this list to admit authored packages. */
 export const runtimeOnlyModifierIds = Object.freeze(["seated", "one_handed_left", "one_handed_right", "mirror", "speed_slow", "speed_fast", "no_bombs"]);
+
+/** @typedef {'left' | 'right'} KneeHand */
+/** @typedef {{prepareStartMs: number, holdStartMs: number, descentStartMs: number, contactMs: number, recoveryEndMs: number}} KneePhases */
+/** @typedef {{eventId: string, sourceCandidateId: string, actionType: 'knee_drop_left' | 'knee_drop_right', endpointSide: KneeHand, placement: {kind: 'calibrated_upper_reach', side: KneeHand}, hands: readonly KneeHand[], phases: KneePhases}} MusicalKneeCue */
+
+/**
+ * Transform already validated canonical musical-sidecar cues BEFORE timed-action
+ * composition, so its derived identity binds the transformed plan. This is not
+ * beat admission or a planner: Seated and speed leave song-ms phases/placement
+ * unchanged. Caller owns modifier conflict checks. Apply joint recovery only
+ * after merging with ordinary events, via retainOneHandedTimedEvents.
+ * @param {readonly MusicalKneeCue[]} cues
+ * @param {readonly string[]} modifiers
+ * @returns {readonly MusicalKneeCue[]}
+ */
+export function transformMusicalKneeCues(cues, modifiers) {
+  const reflected = modifiers.includes("mirror") ? cues.map((cue) => {
+    const side = cue.endpointSide === "left" ? "right" : "left";
+    return {
+      ...cue,
+      endpointSide: /** @type {KneeHand} */ (side),
+      actionType: /** @type {MusicalKneeCue['actionType']} */ (`knee_drop_${side}`),
+      placement: { ...cue.placement, side: /** @type {KneeHand} */ (side) },
+      hands: cue.hands.map((hand) => /** @type {KneeHand} */ (hand === "left" ? "right" : "left")).sort(),
+      phases: { ...cue.phases }
+    };
+  }) : cues;
+  const hand = modifiers.includes("one_handed_left") ? "left" : modifiers.includes("one_handed_right") ? "right" : null;
+  return hand ? reflected.filter((cue) => cue.hands.length === 1 && cue.hands[0] === hand) : reflected;
+}
+
+/**
+ * Retain whole validated v3 demands from the merged ordinary/timed-action stream.
+ * Global One-handed uses occupied start, then eventId, with 400 song-ms after
+ * each retained end. Do this BEFORE the composer binds the retained plan/hash.
+ * Never rewrite records; no global One-handed preserves the exact input array.
+ * @template {Readonly<Record<string, unknown>>} T
+ * @param {readonly T[]} resolvedEvents
+ * @param {readonly string[]} modifierIds
+ * @returns {readonly T[]}
+ */
+export function retainOneHandedTimedEvents(resolvedEvents, modifierIds) {
+  if (!modifierIds.includes("one_handed_left") && !modifierIds.includes("one_handed_right")) return resolvedEvents;
+  const occupied = resolvedEvents.map((event) => {
+    const knee = event.type === "knee_drop_left" || event.type === "knee_drop_right";
+    const phases = /** @type {KneePhases} */ (event.phases);
+    return {
+      event,
+      start: knee ? phases.prepareStartMs : Number(event.intervalStartTimestampMs ?? event.centerTimestampMs),
+      end: knee ? phases.recoveryEndMs : Number(event.intervalEndTimestampMs ?? event.centerTimestampMs)
+    };
+  }).sort((a, b) => a.start - b.start || compareCodePoints(String(a.event.eventId), String(b.event.eventId)));
+  const retained = [];
+  let availableAt = -Infinity;
+  for (const { event, start, end } of occupied) {
+    if (start < availableAt) continue;
+    retained.push(event);
+    availableAt = end + 400;
+  }
+  return retained;
+}
 
 /** @typedef {Record<string, unknown>} Beat */
 
@@ -21,11 +82,10 @@ export function transformRuntimeBeats(beats, modifiers, beatToTimelineMs) {
   const seated = modifiers.includes("seated");
   const hand = modifiers.includes("one_handed_left") ? "left" : modifiers.includes("one_handed_right") ? "right" : null;
   if (seated || hand) {
-    beats = beats.filter((beat) => !/^(squat$|weave_|obstacle$|bomb$)/u.test(String(beat.type)));
-    if (hand) beats = beats.filter((beat) => !String(beat.type).startsWith("knee_") && !["guard", "arc", "burst"].includes(String(beat.type)));
+    // Upper-body knee cues live outside beats; do not reinterpret old leg beats.
+    beats = beats.filter((beat) => !/^(knee_|squat$|weave_|obstacle$|bomb$)/u.test(String(beat.type)));
+    if (hand) beats = beats.filter((beat) => !["guard", "arc", "burst"].includes(String(beat.type)));
     for (const beat of beats) {
-      // Upper-body grab/pull-down placement is not a seated lane remap.
-      if (String(beat.type).startsWith("knee_")) continue;
       if (hand) {
         const oldHand = beat.hand ?? (String(beat.type).endsWith("_left") ? "left" : "right");
         if (oldHand !== hand) mirrorBeat(beat);

@@ -1,5 +1,6 @@
 // @ts-check
 
+import { validateMusicalVariantAnnotations } from "@aerobeat/web-content-authoring/musical-variant-annotations";
 import { cloneFrozenData, dataError, diagnosticString, hasExactDataKeys, isByteArray, isPlainDataRecord, runtimePackageDataLimits, sha256Hex } from "./runtime-data.js";
 
 /** @typedef {Readonly<{path: string, kind: "audio" | "background" | "chart" | "other", hash: string, critical: boolean, url: string | null, readable: boolean, status: "ready" | "fallback", errorCode: string | null}>} PublicAssetSnapshot */
@@ -29,7 +30,10 @@ export async function parseAeroPackage(bytes) {
   let metadataValue;
   try { metadataValue = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.slice(12, 12 + metadataLength))); } catch { throw dataError("aeropkg_metadata_invalid", "AEROPKG1 metadata is not valid UTF-8 JSON"); }
   const metadata = requireRecord(metadataValue, "aeropkg_metadata_invalid");
-  if (!hasExactDataKeys(metadata, ["schema", "version", "packageHash", "package", "assets"]) || metadata.schema !== "aerobeat/authored_package_export" || metadata.version !== 1) throw dataError("aeropkg_schema_invalid", "AEROPKG1 metadata schema is unsupported");
+  const metadataKeys = ["schema", "version", "packageHash", "package", "assets"];
+  if (metadata.version === 2) metadataKeys.push("musicalVariants");
+  if (!hasExactDataKeys(metadata, metadataKeys) || metadata.schema !== "aerobeat/authored_package_export" || (metadata.version !== 1 && metadata.version !== 2)) throw dataError("aeropkg_schema_invalid", "AEROPKG1 metadata schema is unsupported");
+  const annotations = metadata.version === 2 ? { musicalVariants: validateMusicalVariantAnnotations(cloneFrozenData(metadata.musicalVariants, runtimePackageDataLimits)) } : {};
   const packageHash = requireHash(metadata.packageHash, "aeropkg_package_hash_invalid");
   const packageRecord = cloneFrozenData(metadata.package, runtimePackageDataLimits);
   const table = requireArray(cloneFrozenData(metadata.assets, assetTableDataLimits), "aeropkg_assets_invalid");
@@ -59,7 +63,7 @@ export async function parseAeroPackage(bytes) {
     if (expectedOffset > maximumTotalAssetBytes) throw dataError("aeropkg_asset_range_invalid", "AEROPKG1 assets exceed the total byte limit");
   }
   if (payloadStart + expectedOffset !== bytes.byteLength) throw dataError("aeropkg_trailing_bytes", "AEROPKG1 contains unclaimed trailing bytes");
-  return Object.freeze({ package: packageRecord, packageHash, assets: Object.freeze(assets) });
+  return Object.freeze({ package: packageRecord, packageHash, assets: Object.freeze(assets), ...annotations });
 }
 
 /**

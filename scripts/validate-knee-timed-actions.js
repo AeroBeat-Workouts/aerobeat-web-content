@@ -1,7 +1,7 @@
 // @ts-check
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { composeKneeTimedActions, composeRuntimeVariant, createAeroContentRuntime, validateRuntimePackage } from "../src/index.js";
+import { composeKneeTimedActions, composeRuntimeVariant, createAeroContentRuntime, retainOneHandedTimedEvents, transformMusicalKneeCues, validateRuntimePackage } from "../src/index.js";
 import { canonicalJson, sha256Hex } from "../src/runtime-data.js";
 
 const fixture = JSON.parse(await readFile(new URL("../fixtures/flow-colliders-3c9d-successor-v1.json", import.meta.url), "utf8"));
@@ -67,7 +67,7 @@ for (const event of snapshot.resolvedEvents) {
 }
 for (const event of result.resolvedEvents) assert.equal(event.variantId, result.selectedVariant.variantId);
 const plan = result.selectedVariant.provenance.timedActionPlanHash;
-assert.equal(plan.value, await sha256Hex(canonicalJson({ packageId: snapshot.packageId, chartId: snapshot.selectedVariant.chartId, actions: [cue] })));
+assert.equal(plan.value, await sha256Hex(canonicalJson({ packageId: snapshot.packageId, chartId: snapshot.selectedVariant.chartId, retainedOrdinaryEventIds: snapshot.resolvedEvents.map((event) => event.eventId).sort(), actions: [cue] })));
 const score = result.selectedVariant.scoreIdentityHash;
 assert.equal(score.value, await sha256Hex(canonicalJson({ packageId: snapshot.packageId, chartId: snapshot.selectedVariant.chartId, baseVariantId: snapshot.selectedVariant.variantId, baseScoreIdentityHash: snapshot.selectedVariant.scoreIdentityHash, modifiers: ["knee_drop_upper_body_v1"], timedActionPlanHash: plan, ranked: false })));
 for (const changed of [
@@ -112,5 +112,45 @@ assert.equal(boxingResult.selectedVariant.mapHash, boxingVariant.mapHash);
 assert.equal(boxingResult.resolvedEvents.length, boxingSnapshot.resolvedEvents.length + 1);
 assert.equal(boxingResult.resolvedEvents.find((event) => event.eventId === cue.eventId).type, "knee_drop_left");
 assert.equal(JSON.parse(JSON.stringify(boxingResult)).selectedVariant.scoreIdentityHash.value, boxingResult.selectedVariant.scoreIdentityHash.value);
+// Exercise joint retention with real resolved one-hand notes and the actual helper.
+for (const hand of ["left", "right"]) {
+  await runtime.selectVariant(boxingVariant.variantId, { modifierIds: [`one_handed_${hand}`] });
+  const oneHand = runtime.getSnapshot();
+  const note = oneHand.resolvedEvents.find((event) => event.centerTimestampMs >= 1000);
+  assert.ok(note, "real resolved note supplies the boundary clock");
+  const t = note.centerTimestampMs;
+  const noteOnly = { ...oneHand, resolvedEvents: [note] };
+  const makeCue = (id, start, end) => ({ ...cue, eventId: id, sourceCandidateId: `candidate-${id}`, hands: [hand], phases: { prepareStartMs: start, holdStartMs: start + 40, descentStartMs: start + 80, contactMs: start + 120, recoveryEndMs: end } });
+  const overlapping = makeCue("overlapping-knee", t - 150, t + 50);
+  const overlapResult = await compose([overlapping], noteOnly);
+  assert.deepEqual(overlapResult.resolvedEvents.map((event) => event.eventId), [overlapping.eventId], "earlier-start knee excludes the overlapping ordinary hook (10500 / 10350..10550 regression)");
+  assert.equal(overlapResult.resolvedEvents[0].centerTimestampMs, overlapping.phases.contactMs);
+  const after399 = makeCue("after-399", t + 399, t + 599);
+  const after400 = makeCue("after-400", t + 400, t + 600);
+  assert.equal(await compose([after399], noteOnly), noteOnly, "no surviving knee restores exact ordinary snapshot/identity");
+  const after = await compose([after400], noteOnly);
+  assert.deepEqual(after.resolvedEvents.map((event) => event.eventId), [note.eventId, "after-400"]);
+  for (const gap of [399, 400]) {
+    const before = makeCue(`before-${gap}`, t - gap - 200, t - gap);
+    const retained = await compose([before], noteOnly);
+    assert.equal(retained.resolvedEvents.some((event) => event.eventId === note.eventId), gap === 400, "knee recovery owns the same 399/400 boundary before ordinary notes");
+    const kept = retained.resolvedEvents.find((event) => event.eventId === before.eventId);
+    assert.deepEqual({ ...kept.phases }, before.phases, "never shorten or retime retained records");
+    assert.equal(kept.centerTimestampMs, before.phases.contactMs);
+  }
+  const later = makeCue("later", t + 2000, t + 2200);
+  const priorExcludesFirst = await compose([after399, later], noteOnly);
+  assert.deepEqual(priorExcludesFirst.resolvedEvents.map((event) => event.eventId), [note.eventId, "later"]);
+  assert.deepEqual(priorExcludesFirst, await compose([later], noteOnly), "discarded cue does not enter final plan or score identity");
+  const withoutOrdinary = await compose([later], { ...noteOnly, resolvedEvents: [] });
+  assert.notDeepEqual(withoutOrdinary.selectedVariant.provenance.timedActionPlanHash, priorExcludesFirst.selectedVariant.provenance.timedActionPlanHash, "retained ordinary IDs bind plan identity");
+  assert.notDeepEqual(withoutOrdinary.selectedVariant.scoreIdentityHash, priorExcludesFirst.selectedVariant.scoreIdentityHash, "same cues/base but different retained notes partition scores");
+  const transformed = transformMusicalKneeCues([after400], oneHand.selectedVariant.modifierIds);
+  assert.deepEqual(await compose(transformed, noteOnly), after, "composer consumes caller-transformed cues without applying transforms again");
+  const noGlobal = { ...snapshot, resolvedEvents: [snapshot.resolvedEvents[0]] };
+  assert.equal(retainOneHandedTimedEvents(noGlobal.resolvedEvents, []), noGlobal.resolvedEvents, "actual helper is exact no-op without global Onehand");
+  const together = await compose([makeCue("overlap-no-global", noGlobal.resolvedEvents[0].centerTimestampMs, noGlobal.resolvedEvents[0].centerTimestampMs + 200)], noGlobal);
+  assert.equal(together.resolvedEvents.length, 2, "no global Onehand does not cull ordinary/knee overlaps");
+}
 runtime.destroy();
 console.log("Knee timed composer source regression passed (real normal runtime + canonical hashes; not installed acceptance)");
