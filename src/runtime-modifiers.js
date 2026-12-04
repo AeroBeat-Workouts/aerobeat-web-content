@@ -5,6 +5,42 @@ import { canonicalJson, dataError, isPlainDataRecord } from "./runtime-data.js";
 /** Runtime selection only: never use this list to admit authored packages. */
 export const runtimeOnlyModifierIds = Object.freeze(["seated", "one_handed_left", "one_handed_right", "mirror", "speed_slow", "speed_fast", "no_bombs"]);
 
+/** @typedef {'left' | 'right'} KneeHand */
+/** @typedef {{prepareStartMs: number, holdStartMs: number, descentStartMs: number, contactMs: number, recoveryEndMs: number}} KneePhases */
+/** @typedef {{eventId: string, sourceCandidateId: string, actionType: 'knee_drop_left' | 'knee_drop_right', endpointSide: KneeHand, placement: {kind: 'calibrated_upper_reach', side: KneeHand}, hands: readonly KneeHand[], phases: KneePhases}} MusicalKneeCue */
+
+/**
+ * Transform already validated canonical musical-sidecar cues BEFORE timed-action
+ * composition, so its derived identity binds the transformed plan. This is not
+ * beat admission or a planner: Seated and speed leave song-ms phases/placement
+ * unchanged. Caller owns modifier conflict checks and cross-note reservations.
+ * One-hand recovery here covers full cue preparation-through-recovery spans.
+ * @param {readonly MusicalKneeCue[]} cues
+ * @param {readonly string[]} modifiers
+ * @returns {readonly MusicalKneeCue[]}
+ */
+export function transformMusicalKneeCues(cues, modifiers) {
+  const reflected = modifiers.includes("mirror") ? cues.map((cue) => {
+    const side = cue.endpointSide === "left" ? "right" : "left";
+    return {
+      ...cue,
+      endpointSide: /** @type {KneeHand} */ (side),
+      actionType: /** @type {MusicalKneeCue['actionType']} */ (`knee_drop_${side}`),
+      placement: { ...cue.placement, side: /** @type {KneeHand} */ (side) },
+      hands: cue.hands.map((hand) => /** @type {KneeHand} */ (hand === "left" ? "right" : "left")).sort(),
+      phases: { ...cue.phases }
+    };
+  }) : cues;
+  const hand = modifiers.includes("one_handed_left") ? "left" : modifiers.includes("one_handed_right") ? "right" : null;
+  if (!hand) return reflected;
+  let availableAt = -Infinity;
+  return reflected.filter((cue) => {
+    if (cue.hands.length !== 1 || cue.hands[0] !== hand || cue.phases.prepareStartMs < availableAt) return false;
+    availableAt = cue.phases.recoveryEndMs + 400;
+    return true;
+  });
+}
+
 /** @typedef {Record<string, unknown>} Beat */
 
 /**
@@ -21,11 +57,10 @@ export function transformRuntimeBeats(beats, modifiers, beatToTimelineMs) {
   const seated = modifiers.includes("seated");
   const hand = modifiers.includes("one_handed_left") ? "left" : modifiers.includes("one_handed_right") ? "right" : null;
   if (seated || hand) {
-    beats = beats.filter((beat) => !/^(squat$|weave_|obstacle$|bomb$)/u.test(String(beat.type)));
-    if (hand) beats = beats.filter((beat) => !String(beat.type).startsWith("knee_") && !["guard", "arc", "burst"].includes(String(beat.type)));
+    // Upper-body knee cues live outside beats; do not reinterpret old leg beats.
+    beats = beats.filter((beat) => !/^(knee_|squat$|weave_|obstacle$|bomb$)/u.test(String(beat.type)));
+    if (hand) beats = beats.filter((beat) => !["guard", "arc", "burst"].includes(String(beat.type)));
     for (const beat of beats) {
-      // Upper-body grab/pull-down placement is not a seated lane remap.
-      if (String(beat.type).startsWith("knee_")) continue;
       if (hand) {
         const oldHand = beat.hand ?? (String(beat.type).endsWith("_left") ? "left" : "right");
         if (oldHand !== hand) mirrorBeat(beat);

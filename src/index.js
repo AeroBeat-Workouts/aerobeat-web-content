@@ -9,6 +9,7 @@ export {
 } from "@aerobeat/web-contracts";
 export { aeroContentRuntimeCapabilities, createAeroContentRuntime } from "./content-runtime.js";
 export { assertCurrentFlowRulesetBinding, composeRuntimeVariant, validateRuntimePackage } from "./package-content.js";
+export { transformMusicalKneeCues } from "./runtime-modifiers.js";
 
 /** @type {"aero.content.library"} */
 export const aeroContentServiceId = serviceIds.contentLibrary;
