@@ -46,6 +46,18 @@ assert.deepEqual(stanceActions.map(({ startTimeMs, endTimeMs }) => [startTimeMs,
 await verifyTransport({ ...annotations, policy: authoredPolicy, plans: [authoredMixed, authoredNinety], schemaVersion: 3, plannerVersion: "3.0.0", stanceActions });
 await verifyTransport({ ...annotations, policy: authoredPolicy, plans: [authoredMixed, authoredNinety], schemaVersion: 3, plannerVersion: "3.0.0", stanceActions, kneePlans });
 
+// Explicit v4 route is supplied by the producer, not baked by a new planner.
+const laneTurns = { variant: "lane-turns", initialState: { clockPosition: 12, headingDegrees: 0 }, transitions: [1, 3, 6, 3, 1, 12].map((clockPosition, index) => {
+  const cutTimeMs = [1000, 2200, 3400, 4600, 5800, 7000][index];
+  return { id: `lane-turns:authored:lane-${index}`, sourceCandidateId: `lane-${index}`, sourceCandidateKind: "authored", cueTimeMs: cutTimeMs - [100, 200, 300, 300, 200, 100][index], cutTimeMs, authoredBeat: cutTimeMs / 500, state: { clockPosition, headingDegrees: clockPosition === 12 ? 0 : clockPosition * 30 } };
+}) };
+const { cueLeadMs: removedLead, ...v4Policy } = authoredPolicy;
+const v4 = { ...annotations, schemaVersion: 4, plannerVersion: "4.0.0", policy: v4Policy, plans: [authoredMixed, laneTurns], stanceActions };
+await verifyTransport(v4);
+await verifyTransport({ ...v4, kneePlans });
+await verifyTransport({ ...v4, plans: [laneTurns], stanceActions: [] });
+await verifyTransport({ ...v4, plans: [{ ...laneTurns, transitions: [] }], stanceActions: [] });
+
 /** @param {Record<string, unknown>} selectedAnnotations */
 async function verifyTransport(selectedAnnotations) {
   const bundle = { schema: "aerobeat/generated-converted-charts", version: 1, songFilename: "transport-fixture.ogg", packages: [{ difficulty: "Easy", packageId: fixture.package.packageId, package: fixture.package, packageHash: fixture.expected.packageHash }], musicalVariants: selectedAnnotations };
@@ -101,6 +113,32 @@ async function verifyTransport(selectedAnnotations) {
       assert.equal(loaded.kneePlans[1].cues[0].phases.contactMs, 18.317 * 1000, "already-adjusted analyzed drop, no second lead or beat snap");
       assert.ok(Object.isFrozen(loaded.kneePlans[1].cues[0].phases));
       assert.ok(Object.isFrozen(loaded.kneePlans[1].reservations[0].hands));
+    }
+    if (selectedAnnotations.schemaVersion === 4) {
+      assert.equal(Object.hasOwn(loaded.policy, "cueLeadMs"), false);
+      assert.deepEqual(JSON.parse(JSON.stringify(loaded.stanceActions)), selectedAnnotations.stanceActions);
+      const route = loaded.plans.at(-1);
+      assert.equal(route.variant, "lane-turns");
+      assert.equal(Object.hasOwn(route, "cueDurationMs"), false);
+      assert.deepEqual(JSON.parse(JSON.stringify(loaded.plans)), selectedAnnotations.plans, "getter retains SAME v4 plan with per-cut warning durations");
+      if (route.transitions.length) {
+        for (const [label, mutate] of [
+          ["unknown root", (v) => { v.extra = true; }],
+          ["old version disguise", (v) => { v.schemaVersion = 3; v.plannerVersion = "3.0.0"; v.policy.cueLeadMs = 100; }],
+          ["global lead forbidden", (v) => { v.policy.cueLeadMs = 100; }],
+          ["lane scalar forbidden", (v) => { v.plans.at(-1).cueDurationMs = 100; }],
+          ["120degree jump", (v) => { v.plans.at(-1).transitions[0].state = { clockPosition: 4, headingDegrees: 120 }; }],
+          ["zero jump", (v) => { v.plans.at(-1).transitions[0].state = { clockPosition: 12, headingDegrees: 0 }; }],
+          ["unsafe activity", (v) => { v.activityIntervalsMs = [{ startMs: 1000, endMs: 1001 }]; }],
+          ["zero warning", (v) => { const cut = v.plans.at(-1).transitions[0]; cut.cueTimeMs = cut.cutTimeMs; }]
+        ]) {
+          const bad = structuredClone(selectedAnnotations); mutate(bad);
+          await assert.rejects(() => exportConvertedPackages({ bundle: { ...bundle, musicalVariants: bad }, song }), undefined, label);
+          await assert.rejects(() => runtime.loadPackage({ package: metadata.package, packageHash: exported.packageHash, assets: [{ path: bundle.songFilename, bytes: song }], musicalVariants: { ...bad, chartBindings: metadata.musicalVariants.chartBindings } }), undefined, label);
+          assert.equal(runtime.getMusicalVariants(), null);
+          await runtime.loadPersistenceHandle(handle);
+        }
+      }
     }
     assert.deepEqual(runtime.readAsset(bundle.songFilename), song);
     if (selectedAnnotations.schemaVersion === 3 && Object.hasOwn(selectedAnnotations, "kneePlans")) {

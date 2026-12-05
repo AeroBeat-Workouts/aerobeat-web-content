@@ -67,6 +67,30 @@ V3 global plans may carry `cueDurationMs`; each actual cue→cut interval must e
 
 `npm run test:musical` runs the focused sidecar and actual public-authoring export/import/collection/storage/export/persistence-load regressions, and is included in `test:unit`. It checks unchanged v1/v2, v3 with and without knees, full stance retention, immutable getters, reload/clearing and closed malformed-v3 rejection. These synthetic library tests are not browser, physical or installed-gameplay acceptance.
 
+### Explicit opt-in annotation v4
+
+Pin the paired v4-capable authoring dependency. The existing public validator and
+package-binding seam admits `schemaVersion:4, plannerVersion:"4.0.0"` through
+normal direct, binary and persistence loading, reload and `getMusicalVariants()`.
+No second codec or source-path compiler is needed. The deeply frozen getter retains
+the SAME normalized plans, without duration translation or a new SDK version knob.
+
+V4 policy has only `recoveryMs`, `maximumShiftMs`, `minimumSpacingMs`, `beatStep`;
+`cueLeadMs` is forbidden. Plans are `[lane-turns]` or `[mixed,lane-turns]`, with
+exactly one lane-turns. Mixed requires its `cueDurationMs`; lane-turns forbids it.
+Seven-field cuts retain independently positive cue-to-cut warnings. Coherent
+clock/heading states start/finish at12, accepting only shortest signed ±30/60/90
+steps; empty stays forward and no multiple-of12 count is required. V3 stance and
+optional knee safety/binding semantics remain unchanged. Unknown fields, old-version
+disguises, zero/120-degree jumps and unsafe reservations are rejected, not repaired.
+
+`npm run test:musical` exercises v1–v4 real public export/import/collection/store/
+export/persistence-load/getter/reload paths with synthetic source-only fixtures,
+including v4 with/without Mixed or knees and an empty route. V4 rejection clears
+stale selected plans. Original package/chart hashes and metadata-v1 defaults remain
+unchanged. This is library transport evidence, not real-song or native acceptance.
+Assembly owns selecting the same plan and compiling it into the native timeline.
+
 ## Integrity and Asset Policy
 
 - Package data must be plain enumerable JSON-like data with bounded depth, strings, and a package-specific 500,000-value ceiling, with no cycles, accessors, class instances, symbols, non-finite numbers, hidden fields, sparse/custom arrays, or prototype overrides. Array and record descriptors are inspected without invoking getters. Generic metadata/handle cloning retains its stricter 100,000-value default.
