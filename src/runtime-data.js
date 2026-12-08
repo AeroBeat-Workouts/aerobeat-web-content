@@ -131,6 +131,72 @@ function sortValue(value) {
   return value;
 }
 
+/**
+ * One budget shared by the walks/phases of an async package validation. Native
+ * clone/stringify/hash operations remain atomic; recursive walks yield to host
+ * tasks, never just promise continuations. No work is published by this helper.
+ * @param {AbortSignal} [signal]
+ */
+export function createValidationScheduler(signal) {
+  let resumedAt = performance.now();
+  const checkpoint = async () => {
+    signal?.throwIfAborted();
+    if (performance.now() - resumedAt < 8) return;
+    await new Promise((resolve) => {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => { channel.port1.close(); channel.port2.close(); resolve(undefined); };
+      channel.port2.postMessage(null);
+    });
+    signal?.throwIfAborted();
+    resumedAt = performance.now();
+  };
+  /** @template T @param {Generator<void, T, unknown>} steps @returns {Promise<T>} */
+  const run = async (steps) => {
+    await checkpoint();
+    let count = 0, step = steps.next();
+    while (!step.done) {
+      if (++count % 64 === 0) {
+        signal?.throwIfAborted();
+        if (performance.now() - resumedAt >= 8) await checkpoint();
+      }
+      step = steps.next();
+    }
+    await checkpoint();
+    return step.value;
+  };
+  return { checkpoint, run };
+}
+
+/**
+ * Same sorted-copy/native-stringify algorithm as canonicalJson. Keep native JSON
+ * property ordering (including integer keys), escaping and omission semantics.
+ * Call only with the validation's captured immutable data/projections.
+ * @param {unknown} value @returns {Generator<void, string, unknown>}
+ */
+export function* canonicalJsonSteps(value) {
+  const sorted = yield* sortValueSteps(value);
+  yield;
+  return JSON.stringify(sorted);
+}
+
+/** @param {unknown} value @returns {Generator<void, unknown, unknown>} */
+function* sortValueSteps(value) {
+  yield;
+  if (Array.isArray(value)) {
+    const result = new Array(value.length);
+    for (let index = 0; index < value.length; index += 1) {
+      if (index in value) result[index] = yield* sortValueSteps(value[index]);
+    }
+    return result;
+  }
+  if (isPlainDataRecord(value)) {
+    const result = Object.create(null);
+    for (const key of Object.keys(value).sort()) result[key] = yield* sortValueSteps(value[key]);
+    return result;
+  }
+  return value;
+}
+
 /** @param {Uint8Array | string} value @returns {Promise<string>} */
 export async function sha256Hex(value) {
   try {

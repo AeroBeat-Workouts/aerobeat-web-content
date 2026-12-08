@@ -454,7 +454,7 @@ export function createAeroContentRuntime(options = {}) {
       const songSuggestion = presentationSuggestion(packageValue);
       const suggestedBackground = backgroundFromSuggestion(songSuggestion);
       if (suggestedBackground?.url && !declarations.some((entry) => isPlainDataRecord(entry) && entry.url === suggestedBackground.url)) declarations.push({ path: pathFromUrl(suggestedBackground.url), kind: "background", url: suggestedBackground.url, hash: suggestedBackground.hash, critical: false });
-      const packageResult = await validateRuntimePackage(packageValue, { declaredPackageHash: raw.packageHash ?? null, supportedRulesetIds: runtimeOptions.supportedRulesetIds, supportedRecipeIds: runtimeOptions.supportedRecipeIds });
+      const packageResult = await validateRuntimePackage(packageValue, { declaredPackageHash: raw.packageHash ?? null, supportedRulesetIds: runtimeOptions.supportedRulesetIds, supportedRecipeIds: runtimeOptions.supportedRecipeIds, signal: localAbort.signal });
       checkCurrent(localGeneration, localAbort.signal);
       const nextMusicalVariants = boundMusicalVariants(raw.musicalVariants, packageResult.package, packageResult.packageHash);
       const loadedAssets = await loadPackageAssets(declarations, { fetch: runtimeOptions.fetch, baseUrl: typeof raw.baseUrl === "string" ? raw.baseUrl : loadOptions.baseUrl, signal: localAbort.signal, timeoutMs: runtimeOptions.timeoutMs, maximumAssetBytes: runtimeOptions.maximumAssetBytes });

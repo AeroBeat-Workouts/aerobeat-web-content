@@ -27,6 +27,8 @@ await runtime.loadPersistenceHandle(authoredHandle);
 const snapshot = runtime.getSnapshot();
 ```
 
+Package validation shares an 8ms cooperative scheduling budget across its recursive canonical-data and private-evidence walks. It yields through `MessageChannel` host tasks so loading can render and process cancellation between slices. The descriptor-safe immutable input capture remains synchronous, before the first yield; native JSON serialization, encoding and hash calls remain atomic. This is not a strict 8ms frame-time guarantee. Canonical bytes/hashes, validation refusals and generation-scoped publication are unchanged. The existing load signal also cancels pending validation walks.
+
 Public exports:
 
 - `createAeroContentRuntime(options)`

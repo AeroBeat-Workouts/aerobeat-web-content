@@ -10,7 +10,7 @@ import {
   mapModifierIds,
   rulesetIds
 } from "@aerobeat/web-contracts";
-import { canonicalJson, cloneFrozenData, dataError, hasExactDataKeys, isPlainDataRecord, runtimePackageDataLimits, sha256Hex } from "./runtime-data.js";
+import { canonicalJson, canonicalJsonSteps, cloneFrozenData, createValidationScheduler, dataError, hasExactDataKeys, isPlainDataRecord, runtimePackageDataLimits, sha256Hex } from "./runtime-data.js";
 import { validateSpawnTiming } from "./spawn-timing.js";
 import { runtimeOnlyModifierIds, transformRuntimeBeats } from "./runtime-modifiers.js";
 
@@ -39,10 +39,17 @@ const FLOW_RULESET_VARIANTS = Object.freeze([FLOW_COLLIDERS_RULESET_ID]);
  * Narrow and verify one canonical package and return its immutable variant catalog.
  *
  * @param {unknown} packageValue
- * @param {{declaredPackageHash?: string | Readonly<Record<string, unknown>> | null, supportedRulesetIds?: readonly string[], supportedRecipeIds?: readonly string[]}} [options]
+ * @param {{declaredPackageHash?: string | Readonly<Record<string, unknown>> | null, supportedRulesetIds?: readonly string[], supportedRecipeIds?: readonly string[], signal?: AbortSignal}} [options]
  */
 export async function validateRuntimePackage(packageValue, options = {}) {
+  const scheduler = createValidationScheduler(options.signal);
+  options.signal?.throwIfAborted();
+  // Capture synchronously before the first yield: callers cannot mutate the input
+  // between scheduled walks, and getter/descriptor rejection stays unchanged.
   const packageRecord = /** @type {DataRecord} */ (cloneFrozenData(packageValue, runtimePackageDataLimits));
+  await scheduler.checkpoint();
+  /** @param {unknown} value */
+  const serialize = (value) => scheduler.run(canonicalJsonSteps(value));
   requireString(packageRecord.schemaId, "package_schema_invalid");
   if ([1,2,3,4].some((version)=>packageRecord.schemaId===`aerobeat.song-package.v${version}`&&packageRecord.schemaVersion===version)) throw dataError("spawn_timing_reimport_required", "Prior package versions require reimport for hash-bound source spawn timing");
   if (packageRecord.schemaId === "aerobeat.song-package.v5" && packageRecord.schemaVersion === 5 && packageRecord.packageVersion === "5.0.0") throw dataError("flow_colliders_reimport_required", "Package predates explicit flow_colliders_v1 authoring and must be reimported");
@@ -80,6 +87,7 @@ export async function validateRuntimePackage(packageValue, options = {}) {
     chartIds.add(chartId);
     const beats = requireArray(chart.beats, "chart_beats_invalid");
     validateEvents(beats, chart.mode === "boxing", beatToTimelineMs);
+    await scheduler.checkpoint();
     let rulesetId = FLOW_COLLIDERS_RULESET_ID;
     let recipeId = null;
     /** @type {string[]} */
@@ -94,11 +102,11 @@ export async function validateRuntimePackage(packageValue, options = {}) {
       if (chart.schemaId !== "aerobeat.chart.flow.v5" || chart.schemaVersion !== 5 || (chart.rulesetId !== FLOW_COLLIDERS_RULESET_ID && !legacyFlowGridAccepted) || !hasExactFlowRulesetVariants(chart.rulesetVariants)) throw dataError("flow_chart_schema_invalid", "Flow chart must bind the sole Flow (colliders) ruleset identity; historical two-variant Flow Grid binds require reimport");
       if (!hasExactDataKeys(chart, ["schemaId", "schemaVersion", "recordVersion", "rulesetId", "rulesetVariants", "chartId", "chartName", "mode", "difficulty", "notePalette", "contentHash", "beats"])) throw dataError("flow_chart_shape_invalid", "Flow chart must contain only the exact successor fields and one shared beats array");
       validateFlowPaletteReference(chart.notePalette, notePalette);
-      const expectedFlowContentHash = `sha256:${await sha256Hex(canonicalJson({ beats, rulesetId: chart.rulesetId, rulesetVariants: chart.rulesetVariants, notePalette: chart.notePalette }))}`;
+      const expectedFlowContentHash = `sha256:${await sha256Hex(await serialize({ beats, rulesetId: chart.rulesetId, rulesetVariants: chart.rulesetVariants, notePalette: chart.notePalette }))}`;
       if (requireHashString(chart.contentHash, "flow_content_hash_invalid") !== expectedFlowContentHash) throw dataError("flow_content_hash_mismatch", `Flow chart ${chartId} failed successor content-hash verification`);
       flowContentHash = expectedFlowContentHash;
       declaredChartHash = expectedFlowContentHash.slice(7);
-      scoringChartHash = await sha256Hex(canonicalJson(flowScoringProjection(chart)));
+      scoringChartHash = await sha256Hex(await serialize(flowScoringProjection(chart)));
       // Sole Flow runtime variant: the colliders ruleset bound to the authored chart ID,
       // even for legacy two-variant Flow Grid reads (historical readability).
       runtimeIdentities = Object.freeze([
@@ -134,7 +142,7 @@ export async function validateRuntimePackage(packageValue, options = {}) {
       const projected = colliderVariant
         ? { beats, sourceHash: `sha256:${sourceHash.slice(7)}`, rulesetId, ...(converterProfile ? { converterProfile } : {}) }
         : chartHashProjection(beats, /** @type {string} */ (recipeId), rulesetId, `sha256:${sourceHash.slice(7)}`, converterProfile);
-      const actualChartHash = await sha256Hex(canonicalJson(projected));
+      const actualChartHash = await sha256Hex(await serialize(projected));
       if (actualChartHash !== declaredChartHash) throw dataError("chart_hash_mismatch", `Chart ${chartId} failed content-hash verification`);
       scoringChartHash = declaredChartHash;
       if (!colliderVariant) matrix.add(`${recipeId}|${rulesetId}`);
@@ -180,12 +188,13 @@ export async function validateRuntimePackage(packageValue, options = {}) {
     if (matrix.size !== 4 || !expectedMatrix.every((identity) => matrix.has(identity))) throw dataError("boxing_matrix_incomplete", "Legacy package does not contain all four Boxing prototype variants");
   } else throw dataError("boxing_shape_mixed", "Boxing charts mix collider and legacy variants; each package shape must be consistent");
   validateSets(packageRecord.sets, chartIds);
-  rejectPrivateEvidence(packageRecord);
-  const packageHashValue = await sha256Hex(canonicalJson(packageRecord));
+  await scheduler.run(rejectPrivateEvidenceSteps(packageRecord));
+  const packageHashValue = await sha256Hex(await serialize(packageRecord));
   const expectedPackageHash = normalizeDeclaredHash(options.declaredPackageHash);
   if (expectedPackageHash && expectedPackageHash !== packageHashValue) throw dataError("package_hash_mismatch", "Song package failed declared hash verification");
   rejectLegacyCrossedGuards(charts);
-  const semanticParityHashValue = await semanticParityHash(packageRecord);
+  const semanticParityHashValue = await sha256Hex(await serialize(semanticParityProjection(packageRecord)));
+  await scheduler.checkpoint();
   return Object.freeze({
     package: packageRecord,
     packageId,
@@ -613,8 +622,6 @@ function hasExactFlowRulesetVariants(value) { return Array.isArray(value) && ((v
 function hasExactLegacyFlowRulesetVariants(value) { return Array.isArray(value) && value.length === 2 && value[0] === FLOW_GRID_RULESET_ID && value[1] === FLOW_COLLIDERS_RULESET_ID; }
 
 /** @param {DataRecord} packageValue */
-async function semanticParityHash(packageValue) { return sha256Hex(canonicalJson(semanticParityProjection(packageValue))); }
-/** @param {DataRecord} packageValue */
 function semanticParityProjection(packageValue) {
   const charts = requireArray(packageValue.charts, "semantic_parity_invalid");
   return {
@@ -671,17 +678,18 @@ function plainRecordForContract(value, code) {
   for (const key of Reflect.ownKeys(record)) Object.defineProperty(result, key, { configurable: true, enumerable: true, writable: true, value: record[key] });
   return result;
 }
-/** @param {unknown} value */
-function rejectPrivateEvidence(value) {
+/** @param {unknown} value @returns {Generator<void, void, unknown>} */
+function* rejectPrivateEvidenceSteps(value) {
   if (!value || typeof value !== "object") return;
   for (const key of Reflect.ownKeys(value)) {
+    yield;
     if (typeof key !== "string") throw dataError("private_evidence_forbidden", "Private evidence keys must never enter package data");
     const normalized = key.toLowerCase().replaceAll(/[^a-z0-9]/gu, "");
     const forbidden = normalized.includes("collision") || normalized.includes("collider") || normalized.startsWith("wrist") || (normalized.startsWith("nose") && normalized !== "nosesafecells") || normalized.includes("landmark") || normalized.includes("trajectory") || normalized.includes("segmentendpoint") || normalized === "distance" || normalized.includes("contactdistance") || normalized.includes("velocityvector") || normalized.startsWith("confidence") || normalized.startsWith("calibration") || normalized === "frameid" || normalized.startsWith("sourcecontact") || normalized.startsWith("contactepisode");
     if (forbidden) throw dataError("private_evidence_forbidden", `Private collision/body evidence field ${key} is forbidden`);
     const descriptor = Object.getOwnPropertyDescriptor(value, key);
     if (!descriptor || !("value" in descriptor)) throw dataError("private_evidence_forbidden", "Private evidence accessors are forbidden");
-    rejectPrivateEvidence(descriptor.value);
+    yield* rejectPrivateEvidenceSteps(descriptor.value);
   }
 }
 /** @param {unknown} value @param {readonly string[]} required @param {readonly string[]} optional */
