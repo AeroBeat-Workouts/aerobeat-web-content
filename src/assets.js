@@ -1,7 +1,7 @@
 // @ts-check
 
 import { validateMusicalVariantAnnotations } from "@aerobeat/web-content-authoring/musical-variant-annotations";
-import { cloneFrozenData, dataError, diagnosticString, hasExactDataKeys, isByteArray, isPlainDataRecord, runtimePackageDataLimits, sha256Hex } from "./runtime-data.js";
+import { cloneFrozenDataSteps, createValidationScheduler, dataError, diagnosticString, hasExactDataKeys, isByteArray, isPlainDataRecord, runtimePackageDataLimits, sha256Hex } from "./runtime-data.js";
 
 /** @typedef {Readonly<{path: string, kind: "audio" | "background" | "chart" | "other", hash: string, critical: boolean, url: string | null, readable: boolean, status: "ready" | "fallback", errorCode: string | null}>} PublicAssetSnapshot */
 /** @typedef {{path: string, kind: "audio" | "background" | "chart" | "other", hash: string, critical: boolean, url: string | null, bytes: Uint8Array | null, readable: boolean, status: "ready" | "fallback", errorCode: string | null}} LoadedAsset */
@@ -20,23 +20,29 @@ const defaultTimeoutMs = 15_000;
  * Parse deterministic AEROPKG1 bytes and validate every embedded asset.
  *
  * @param {Uint8Array} bytes
+ * @param {{signal?: AbortSignal, beforeContentWork?: (signal: AbortSignal) => void | Promise<void>}} [options]
  */
-export async function parseAeroPackage(bytes) {
+export async function parseAeroPackage(bytes, options = {}) {
+  const scheduler = createValidationScheduler(options.signal, options.beforeContentWork);
+  await scheduler.checkpoint();
   if (!isByteArray(bytes) || bytes.byteLength < 12 || bytes.byteLength > maximumMetadataBytes + maximumTotalAssetBytes + 12) throw dataError("aeropkg_invalid", "AEROPKG1 bytes are invalid");
   const magic = "AEROPKG1";
   for (let index = 0; index < magic.length; index += 1) if (bytes[index] !== magic.charCodeAt(index)) throw dataError("aeropkg_magic_invalid", "AEROPKG1 magic is invalid");
   const metadataLength = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(8, true);
   if (metadataLength <= 0 || metadataLength > maximumMetadataBytes || 12 + metadataLength > bytes.byteLength) throw dataError("aeropkg_metadata_invalid", "AEROPKG1 metadata length is invalid");
+  await scheduler.checkpoint();
   let metadataValue;
   try { metadataValue = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.slice(12, 12 + metadataLength))); } catch { throw dataError("aeropkg_metadata_invalid", "AEROPKG1 metadata is not valid UTF-8 JSON"); }
   const metadata = requireRecord(metadataValue, "aeropkg_metadata_invalid");
   const metadataKeys = ["schema", "version", "packageHash", "package", "assets"];
   if (metadata.version === 2) metadataKeys.push("musicalVariants");
   if (!hasExactDataKeys(metadata, metadataKeys) || metadata.schema !== "aerobeat/authored_package_export" || (metadata.version !== 1 && metadata.version !== 2)) throw dataError("aeropkg_schema_invalid", "AEROPKG1 metadata schema is unsupported");
-  const annotations = metadata.version === 2 ? { musicalVariants: validateMusicalVariantAnnotations(cloneFrozenData(metadata.musicalVariants, runtimePackageDataLimits)) } : {};
+  // Only this fresh JSON.parse tree is private across scheduled capture steps.
+  // Public caller-owned package/handle capture continues to drain synchronously.
+  const annotations = metadata.version === 2 ? { musicalVariants: validateMusicalVariantAnnotations(await scheduler.run(cloneFrozenDataSteps(metadata.musicalVariants, runtimePackageDataLimits))) } : {};
   const packageHash = requireHash(metadata.packageHash, "aeropkg_package_hash_invalid");
-  const packageRecord = cloneFrozenData(metadata.package, runtimePackageDataLimits);
-  const table = requireArray(cloneFrozenData(metadata.assets, assetTableDataLimits), "aeropkg_assets_invalid");
+  const packageRecord = await scheduler.run(cloneFrozenDataSteps(metadata.package, runtimePackageDataLimits));
+  const table = requireArray(await scheduler.run(cloneFrozenDataSteps(metadata.assets, assetTableDataLimits)), "aeropkg_assets_invalid");
   if (table.length > maximumAssets) throw dataError("aeropkg_assets_invalid", "AEROPKG1 contains too many assets");
   const payloadStart = 12 + metadataLength;
   const seen = new Set();
@@ -44,6 +50,7 @@ export async function parseAeroPackage(bytes) {
   /** @type {{path: string, kind: "audio" | "background" | "chart" | "other", hash: string, critical: boolean, url: null, bytes: Uint8Array}[]} */
   const assets = [];
   for (const rawEntry of table) {
+    await scheduler.checkpoint();
     const entry = requireRecord(rawEntry, "aeropkg_asset_invalid");
     if (!hasExactDataKeys(entry, ["path", "offset", "byteLength", "sha256"])) throw dataError("aeropkg_asset_invalid", "AEROPKG1 asset table entries must be exact records");
     const path = normalizeAssetPath(entry.path);
@@ -55,8 +62,12 @@ export async function parseAeroPackage(bytes) {
     const end = safeAdd(start, Number(entry.byteLength));
     if (end > bytes.byteLength) throw dataError("aeropkg_asset_range_invalid", "AEROPKG1 asset range exceeds payload");
     const hash = requireBareHash(entry.sha256, "asset_hash_invalid");
+    await scheduler.checkpoint();
     const assetBytes = bytes.slice(start, end);
-    if (await sha256Hex(assetBytes) !== hash) throw dataError("asset_hash_mismatch", `Asset ${path} failed SHA-256 verification`);
+    await scheduler.checkpoint();
+    const actualHash = await sha256Hex(assetBytes);
+    await scheduler.checkpoint();
+    if (actualHash !== hash) throw dataError("asset_hash_mismatch", `Asset ${path} failed SHA-256 verification`);
     const kind = inferKind(path);
     assets.push({ path, kind, hash, critical: kind === "audio" || kind === "chart", url: null, bytes: assetBytes });
     expectedOffset = safeAdd(expectedOffset, Number(entry.byteLength));
@@ -70,9 +81,10 @@ export async function parseAeroPackage(bytes) {
  * Load and verify explicit package asset descriptors.
  *
  * @param {unknown} value
- * @param {{fetch?: typeof globalThis.fetch, baseUrl?: string, signal?: AbortSignal, timeoutMs?: number, maximumAssetBytes?: number}} [options]
+ * @param {{fetch?: typeof globalThis.fetch, baseUrl?: string, signal?: AbortSignal, timeoutMs?: number, maximumAssetBytes?: number, beforeContentWork?: (signal: AbortSignal) => void | Promise<void>}} [options]
  */
 export async function loadPackageAssets(value, options = {}) {
+  const scheduler = createValidationScheduler(options.signal, options.beforeContentWork);
   const input = value === undefined ? [] : requireArray(value, "assets_invalid");
   if (input.length > maximumAssets) throw dataError("assets_invalid", "Package contains too many assets");
   const configuredMaximum = normalizePositiveLimit(options.maximumAssetBytes, maximumAssetBytes, "asset_limit_invalid");
@@ -81,6 +93,7 @@ export async function loadPackageAssets(value, options = {}) {
   /** @type {LoadedAsset[]} */
   const loaded = [];
   for (const rawEntry of input) {
+    await scheduler.checkpoint();
     const entry = requireRecord(rawEntry, "asset_invalid");
     if (Reflect.ownKeys(entry).some((key) => typeof key !== "string" || !["path", "kind", "hash", "url", "bytes", "critical"].includes(key))) throw dataError("asset_invalid", "Asset descriptors contain unsupported fields");
     const path = normalizeAssetPath(entry.path);
@@ -102,8 +115,11 @@ export async function loadPackageAssets(value, options = {}) {
       totalBytes = safeAdd(totalBytes, bytes.byteLength);
       if (totalBytes > maximumTotalAssetBytes) throw dataError("assets_too_large", "Package assets exceed the total byte limit");
       readable = true;
+      await scheduler.checkpoint();
       if (hash && await sha256Hex(bytes) !== hash) throw dataError("asset_hash_mismatch", `Asset ${path} failed SHA-256 verification`);
+      await scheduler.checkpoint();
     } catch (cause) {
+      options.signal?.throwIfAborted();
       const code = errorCodeFor(cause);
       if (critical) throw cause;
       bytes = null; readable = false; status = "fallback"; errorCode = code;

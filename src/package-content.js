@@ -39,10 +39,10 @@ const FLOW_RULESET_VARIANTS = Object.freeze([FLOW_COLLIDERS_RULESET_ID]);
  * Narrow and verify one canonical package and return its immutable variant catalog.
  *
  * @param {unknown} packageValue
- * @param {{declaredPackageHash?: string | Readonly<Record<string, unknown>> | null, supportedRulesetIds?: readonly string[], supportedRecipeIds?: readonly string[], signal?: AbortSignal}} [options]
+ * @param {{declaredPackageHash?: string | Readonly<Record<string, unknown>> | null, supportedRulesetIds?: readonly string[], supportedRecipeIds?: readonly string[], signal?: AbortSignal, beforeContentWork?: (signal: AbortSignal) => Promise<void> | void}} [options]
  */
 export async function validateRuntimePackage(packageValue, options = {}) {
-  const scheduler = createValidationScheduler(options.signal);
+  const scheduler = createValidationScheduler(options.signal, options.beforeContentWork);
   options.signal?.throwIfAborted();
   // Capture synchronously before the first yield: callers cannot mutate the input
   // between scheduled walks, and getter/descriptor rejection stays unchanged.

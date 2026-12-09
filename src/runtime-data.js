@@ -62,15 +62,31 @@ export function diagnosticString(value, key) {
  * @returns {unknown}
  */
 export function cloneFrozenData(value, limits = {}) {
+  // Caller-owned values must be captured completely before any async boundary.
+  const steps = cloneFrozenDataSteps(value, limits);
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
+}
+
+/**
+ * Internal capture walk. Schedule only fresh private JSON.parse data; draining
+ * caller-owned input asynchronously would allow mutation during capture.
+ * @param {unknown} value
+ * @param {{maximumDepth?: number, maximumItems?: number, maximumStringLength?: number}} [limits]
+ * @returns {Generator<void, unknown, unknown>}
+ */
+export function* cloneFrozenDataSteps(value, limits = {}) {
   const maximumDepth = limits.maximumDepth ?? 48;
   const maximumItems = limits.maximumItems ?? 100_000;
   const maximumStringLength = limits.maximumStringLength ?? 1_000_000;
   const seen = new Set();
   let items = 0;
-  return visit(value, 0);
+  return yield* visit(value, 0);
 
-  /** @param {unknown} current @param {number} depth @returns {unknown} */
-  function visit(current, depth) {
+  /** @param {unknown} current @param {number} depth @returns {Generator<void, unknown, unknown>} */
+  function* visit(current, depth) {
+    yield;
     items += 1;
     if (items > maximumItems) throw dataError("data_too_large", "Content data exceeds the item limit");
     if (depth > maximumDepth) throw dataError("data_too_deep", "Content data exceeds the nesting limit");
@@ -96,7 +112,7 @@ export function cloneFrozenData(value, limits = {}) {
         for (let index = 0; index < current.length; index += 1) {
           const descriptor = Object.getOwnPropertyDescriptor(current, String(index));
           if (!descriptor || !descriptor.enumerable || !("value" in descriptor)) throw dataError("data_array_invalid", "Content array entries must be enumerable data properties");
-          result.push(visit(descriptor.value, depth + 1));
+          result.push(yield* visit(descriptor.value, depth + 1));
         }
         return Object.freeze(result);
       }
@@ -106,7 +122,7 @@ export function cloneFrozenData(value, limits = {}) {
         if (typeof key !== "string") throw dataError("data_key_invalid", "Content keys must be strings");
         const descriptor = Object.getOwnPropertyDescriptor(current, key);
         if (!descriptor || !descriptor.enumerable || !("value" in descriptor)) throw dataError("data_descriptor_invalid", "Content accessors and hidden fields are not allowed");
-        result[key] = visit(descriptor.value, depth + 1);
+        result[key] = yield* visit(descriptor.value, depth + 1);
       }
       return Object.freeze(result);
     } finally {
@@ -136,18 +152,38 @@ function sortValue(value) {
  * clone/stringify/hash operations remain atomic; recursive walks yield to host
  * tasks, never just promise continuations. No work is published by this helper.
  * @param {AbortSignal} [signal]
+ * @param {(signal: AbortSignal) => Promise<void> | void} [beforeContentWork]
  */
-export function createValidationScheduler(signal) {
+export function createValidationScheduler(signal, beforeContentWork) {
+  if (beforeContentWork !== undefined && typeof beforeContentWork !== "function") throw dataError("content_work_hook_invalid", "Content work callback must be a function");
+  const workSignal = signal ?? new AbortController().signal;
   let resumedAt = performance.now();
+  const awaitPermission = async () => {
+    workSignal.throwIfAborted();
+    if (!beforeContentWork) return;
+    await new Promise((resolve, reject) => {
+      const cleanup = () => workSignal.removeEventListener("abort", aborted);
+      const aborted = () => { cleanup(); reject(workSignal.reason); };
+      workSignal.addEventListener("abort", aborted, { once: true });
+      Promise.resolve().then(() => { workSignal.throwIfAborted(); return beforeContentWork(workSignal); }).then(
+        () => { cleanup(); resolve(undefined); },
+        (cause) => { cleanup(); reject(cause); }
+      );
+    });
+    workSignal.throwIfAborted();
+  };
   const checkpoint = async () => {
-    signal?.throwIfAborted();
+    workSignal.throwIfAborted();
+    if (beforeContentWork) await awaitPermission();
     if (performance.now() - resumedAt < 8) return;
     await new Promise((resolve) => {
       const channel = new MessageChannel();
       channel.port1.onmessage = () => { channel.port1.close(); channel.port2.close(); resolve(undefined); };
       channel.port2.postMessage(null);
     });
-    signal?.throwIfAborted();
+    workSignal.throwIfAborted();
+    // Entry may have started while the host task was queued.
+    if (beforeContentWork) await awaitPermission();
     resumedAt = performance.now();
   };
   /** @template T @param {Generator<void, T, unknown>} steps @returns {Promise<T>} */

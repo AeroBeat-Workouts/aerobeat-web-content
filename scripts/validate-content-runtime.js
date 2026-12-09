@@ -19,7 +19,7 @@ import {
 } from "../src/index.js";
 import { maximumObstaclesPerChart } from "@aerobeat/web-contracts/obstacle-contracts";
 import { parseAeroPackage } from "../src/assets.js";
-import { canonicalJson, canonicalJsonSteps, cloneFrozenData, createValidationScheduler, sha256Hex } from "../src/runtime-data.js";
+import { canonicalJson, canonicalJsonSteps, cloneFrozenData, cloneFrozenDataSteps, createValidationScheduler, sha256Hex } from "../src/runtime-data.js";
 
 const BOXING_PUNCH_CASES=Object.freeze([Object.freeze({type:"straight_left",hand:"left"}),Object.freeze({type:"straight_right",hand:"right"}),Object.freeze({type:"hook_left",hand:"left"}),Object.freeze({type:"hook_right",hand:"right"}),Object.freeze({type:"uppercut_left",hand:"left"}),Object.freeze({type:"uppercut_right",hand:"right"})]);
 // z7nw — new imports expose exactly one Boxing variant: the sole collider ruleset.
@@ -50,6 +50,7 @@ assert.deepEqual(successorFixture.expected, {
   semanticParityHash: "sha256:ae0da15a7b7c9f77cfe29f3dd364f75e9740354bf667eae837bc2e62bff71c01"
 });
 await verifyCooperativeValidation(successorFixture.package);
+await verifyContentWorkDeferral(successorFixture.package);
 const successorEnvelope = makeAeroPackage(successorFixture.package, successorFixture.expected.packageHash.slice(7), []);
 const parsedSuccessorEnvelope = await parseAeroPackage(successorEnvelope);
 assert.equal(parsedSuccessorEnvelope.packageHash, successorFixture.expected.packageHash, "AEROPKG1 envelope must retain the exact declared package hash");
@@ -1792,6 +1793,109 @@ async function verifyCooperativeValidation(original) {
   const destroyed = createAeroContentRuntime();
   const destroyedRejected = assert.rejects(destroyed.loadPackage(wrap(playableLarge)), hasCode("operation_aborted"));
   await validationHostTask(() => destroyed.destroy()); await destroyedRejected;
+}
+
+/** @param {Record<string, unknown>} original */
+async function verifyContentWorkDeferral(original) {
+  // These latches test the injected callback, not invented XR frames/presentation.
+  const latch = () => {
+    let release = () => {};
+    const promise = new Promise((resolve) => { release = () => resolve(undefined); });
+    return { promise, release };
+  };
+  const bytes = makeAeroPackage(basePackage, packageHash, [{ path: "song.ogg", bytes: audioBytes, hash: audioHash }]);
+  const handle = { schema: "aerobeat/persistence_handle", version: 1, storage: "memory", namespace: "test.authored", key: "deferred", packageId: basePackage.packageId, packageHash: { schema: "aerobeat/content_hash", version: 1, algorithm: "sha256", value: packageHash } };
+  const blocked = latch(), entered = latch();
+  let exports = 0, checkpoints = 0;
+  const runtime = createAeroContentRuntime({
+    beforeContentWork(signal) { assert.ok(signal instanceof AbortSignal); checkpoints++; entered.release(); return blocked.promise; },
+    persistenceResolver: { async exportPackage() { exports++; return bytes; } }
+  });
+  const pending = runtime.loadPersistenceHandle(handle);
+  await entered.promise;
+  assert.equal(exports, 0, "held entry permission prevents the SDK export from being invoked");
+  assert.equal(runtime.getSnapshot().state, "loading");
+  blocked.release(); await pending;
+  assert.equal(exports, 1);
+  assert.ok(checkpoints > 1, "permission is rechecked across parser/validation/hash phases");
+  assert.equal(runtime.getSnapshot().packageHash.value, packageHash);
+  assert.equal(JSON.stringify(runtime.getSnapshot()).includes("beforeContentWork"), false);
+  runtime.destroy();
+
+  for (const action of ["abort", "replace", "destroy"]) {
+    const hold = latch(), waiting = latch(), controller = new AbortController();
+    /** @type {AbortSignal | undefined} */
+    let firstSignal;
+    let called = 0;
+    const instance = createAeroContentRuntime({
+      beforeContentWork(signal) { firstSignal ??= signal; if (signal === firstSignal) { waiting.release(); return hold.promise; } },
+      persistenceResolver: { async exportPackage() { called++; return bytes; } }
+    });
+    const load = instance.loadPersistenceHandle(handle, { signal: controller.signal });
+    const rejected = assert.rejects(load, hasCode("operation_aborted"));
+    await waiting.promise;
+    if (action === "abort") controller.abort();
+    else if (action === "destroy") instance.destroy();
+    else await instance.loadPackage({ package: basePackage, assets: [{ path: "song.ogg", bytes: audioBytes }] });
+    await rejected; // Does not depend on root releasing the old callback.
+    hold.release();
+    await validationHostTask(() => assert.equal(called, 0, "cancelled/stale/destroyed held load cannot later invoke its exporter"));
+    if (action === "replace") assert.equal(instance.getSnapshot().state, "ready");
+    else assert.notEqual(instance.getSnapshot().state, "ready");
+    instance.destroy();
+  }
+  for (const action of ["siblings", "replace"]) {
+    const hold = latch(), waiting = latch();
+    let suspended = false;
+    const instance = createAeroContentRuntime({ beforeContentWork() { if (suspended) { waiting.release(); return hold.promise; } } });
+    await instance.loadPackage({ package: basePackage, assets: [{ path: "song.ogg", bytes: audioBytes }] });
+    suspended = true;
+    const work = action === "siblings" ? instance.loadSiblingPackages([basePackage]) : instance.replaceBoxingPackage({ package: basePackage });
+    const rejected = assert.rejects(work, hasCode("operation_aborted"));
+    await waiting.promise; instance.destroy(); await rejected;
+    hold.release();
+    assert.equal(instance.getSnapshot().state, "destroyed");
+  }
+  assert.throws(() => createAeroContentRuntime({ beforeContentWork: 1 }), hasCode("content_work_hook_invalid"));
+  const denied = createAeroContentRuntime({ beforeContentWork() { throw new Error("callback failure"); }, persistenceResolver: { async exportPackage() { throw new Error("must not invoke export"); } } });
+  await assert.rejects(denied.loadPersistenceHandle(handle), /callback failure/);
+  assert.equal(denied.getSnapshot().state, "error"); denied.destroy();
+
+  const validationHold = latch(), validationEntered = latch(), input = structuredClone(original), capturedName = input.songName;
+  const validation = validateRuntimePackage(input, { beforeContentWork() { validationEntered.release(); return validationHold.promise; } });
+  input.songName = "changed while permission is pending";
+  await validationEntered.promise; validationHold.release();
+  assert.equal((await validation).package.songName, capturedName, "public descriptor-safe capture still completes before permission await");
+
+  const parseHold = latch(), parseEntered = latch();
+  const parsed = parseAeroPackage(bytes, { beforeContentWork() { parseEntered.release(); return parseHold.promise; } });
+  await parseEntered.promise; parseHold.release();
+  const parsedValue = await parsed;
+  assert.equal(parsedValue.packageHash, `sha256:${packageHash}`);
+  assert.deepEqual(parsedValue.assets[0].bytes, audioBytes);
+  const cancelledParse = new AbortController(), parseWaiting = latch(), never = latch();
+  const abortedParse = assert.rejects(parseAeroPackage(bytes, { signal: cancelledParse.signal, beforeContentWork() { parseWaiting.release(); return never.promise; } }), (error) => error === cancelledParse.signal.reason);
+  await parseWaiting.promise; cancelledParse.abort(); await abortedParse;
+
+  const privateTree = JSON.parse(JSON.stringify({ rows: Array.from({ length: 30000 }, (_, i) => ({ z: [i, null, true], a: i })) }));
+  const expected = cloneFrozenData(privateTree, { maximumItems: 500000 });
+  const permission = latch();
+  let visits = 0, finished = false, held = false;
+  const steps = cloneFrozenDataSteps(privateTree, { maximumItems: 500000 });
+  function* trackedCapture() {
+    let step = steps.next();
+    while (!step.done) { visits++; yield; step = steps.next(); }
+    finished = true; return step.value;
+  }
+  const capture = createValidationScheduler(undefined, () => held ? permission.promise : undefined).run(trackedCapture());
+  let pausedAt = 0;
+  await validationHostTask(() => {
+    assert.ok(visits > 0 && !finished, "actual host task interleaves inside private capture");
+    held = true; pausedAt = visits;
+  });
+  await validationHostTask(() => assert.equal(visits, pausedAt, "permission is rechecked after a queued host-task yield"));
+  held = false; permission.release();
+  assert.deepEqual(await capture, expected, "scheduled private capture retains synchronous clone semantics");
 }
 
 /** @param {() => void} action */

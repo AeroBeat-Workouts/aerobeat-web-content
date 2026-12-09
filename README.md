@@ -27,7 +27,13 @@ await runtime.loadPersistenceHandle(authoredHandle);
 const snapshot = runtime.getSnapshot();
 ```
 
-Package validation shares an 8ms cooperative scheduling budget across its recursive canonical-data and private-evidence walks. It yields through `MessageChannel` host tasks so loading can render and process cancellation between slices. The descriptor-safe immutable input capture remains synchronous, before the first yield; native JSON serialization, encoding and hash calls remain atomic. This is not a strict 8ms frame-time guarantee. Canonical bytes/hashes, validation refusals and generation-scoped publication are unchanged. The existing load signal also cancels pending validation walks.
+Package validation shares an 8ms cooperative scheduling budget across its recursive canonical-data and private-evidence walks. It yields through `MessageChannel` host tasks so loading can render and process cancellation between slices. Caller-owned descriptor-safe input capture stays synchronous before the first validation wait. Capture of fresh private JSON-parsed AEROPKG metadata can interleave through the same scheduler. Canonical bytes/hashes, refusal rules and generation-scoped publication are unchanged.
+
+An optional `createAeroContentRuntime({ beforeContentWork: (signal) => entryGate.wait(signal) })` callback lets the host defer loading work during genuine XR entry. It is checked before persistence export/URL loading, container parse/capture/hash phases and existing validation checkpoints. Asset verification also checks it before native hash submission. Standalone `validateRuntimePackage` accepts the same option. Cancellation, replacement and destruction settle a held runtime load without waiting for the host callback to resolve.
+
+The HOST owns `entryGate`: resolve immediately outside entry, hold only until the first two actual XR updates carrying XRFrames, and release on entry denial/cancel, session end or host disposal. Do not count window RAF callbacks or use a delay as XR evidence. Do not await this callback before the trusted user-gesture `requestSession` call. Content does not observe or simulate XR frames.
+
+This is not a strict8ms task or frame-time guarantee. Already-running native capture, JSON parse/stringify, encoding, byte copies and hash submissions cannot be preempted. The separate SDK export canonicalizer is outside this package: deferring its invocation does not make its internal synchronous walk cooperative. Source checks do not establish physical Quest performance improvement; measure the actual installed combined build.
 
 Public exports:
 

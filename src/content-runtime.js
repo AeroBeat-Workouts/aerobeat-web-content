@@ -10,7 +10,7 @@ import {
 import { validateMusicalVariantPackageBinding } from "@aerobeat/web-content-authoring/musical-variant-annotations";
 import { loadPackageAssets, normalizeAssetPath, parseAeroPackage, publicAssetSnapshots } from "./assets.js";
 import { composeRuntimeVariant, validateRuntimePackage } from "./package-content.js";
-import { canonicalJson, cloneFrozenData, compareCodePoints, dataError, dataProperty, diagnosticString, isPlainDataRecord, runtimePackageDataLimits } from "./runtime-data.js";
+import { canonicalJson, cloneFrozenData, compareCodePoints, createValidationScheduler, dataError, dataProperty, diagnosticString, isPlainDataRecord, runtimePackageDataLimits } from "./runtime-data.js";
 
 /** @typedef {ReturnType<typeof createAeroContentRuntime>} AeroContentRuntime */
 /** @typedef {Readonly<Record<string, unknown>>} DataRecord */
@@ -43,7 +43,7 @@ export const aeroContentRuntimeCapabilities = Object.freeze({
 /**
  * Create one content runtime for one connected `aero-game`.
  *
- * @param {{fetch?: typeof globalThis.fetch, persistenceResolver?: {loadPackage?: (handle: DataRecord) => Promise<unknown>, readAsset?: (handle: DataRecord, path: string) => Promise<Uint8Array>, exportPackage?: (handle: DataRecord) => Promise<unknown>}, supportedRulesetIds?: readonly string[], supportedRecipeIds?: readonly string[], onListenerError?: (error: unknown) => void}} [options]
+ * @param {{fetch?: typeof globalThis.fetch, persistenceResolver?: {loadPackage?: (handle: DataRecord) => Promise<unknown>, readAsset?: (handle: DataRecord, path: string) => Promise<Uint8Array>, exportPackage?: (handle: DataRecord) => Promise<unknown>}, supportedRulesetIds?: readonly string[], supportedRecipeIds?: readonly string[], beforeContentWork?: (signal: AbortSignal) => Promise<void> | void, onListenerError?: (error: unknown) => void}} [options]
  */
 export function createAeroContentRuntime(options = {}) {
   const runtimeOptions = normalizeRuntimeConfiguration(options);
@@ -67,7 +67,7 @@ export function createAeroContentRuntime(options = {}) {
   let playbackPositionMs = 0;
   let judgedEventIds = new Set();
   let activeEventIds = new Set();
-  /** @type {(() => Promise<unknown>) | null} */
+  /** @type {((signal: AbortSignal) => Promise<unknown>) | null} */
   let reloadLoader = null;
   /** @type {RuntimeLoadOptions} */
   let reloadOptions = {};
@@ -113,8 +113,8 @@ export function createAeroContentRuntime(options = {}) {
       assertOpen();
       const normalizedOptions = normalizeLoadOptions(loadOptions);
       const normalizedUrl = normalizeExternalUrl(url);
-      const loader = async () => {
-        const value = await fetchPackageJson(normalizedUrl, activeAbort.signal);
+      const loader = async (/** @type {AbortSignal} */ signal) => {
+        const value = await fetchPackageJson(normalizedUrl, signal);
         const wrapper = isPlainDataRecord(value) && Object.hasOwn(value, "package") ? value : { package: value, assets: normalizedOptions.assets ?? [] };
         return { package: dataProperty(wrapper, "package"), packageHash: dataProperty(wrapper, "packageHash") ?? normalizedOptions.packageHash ?? null, assets: dataProperty(wrapper, "assets") ?? normalizedOptions.assets ?? [], musicalVariants: dataProperty(wrapper, "musicalVariants"), baseUrl: normalizedUrl };
       };
@@ -133,11 +133,13 @@ export function createAeroContentRuntime(options = {}) {
       const handle = /** @type {DataRecord} */ (cloneFrozenData(handleValue));
       const resolver = runtimeOptions.persistenceResolver;
       if (!resolver) throw dataError("persistence_resolver_unavailable", "No persistence resolver was injected");
-      const loader = async () => {
+      const loader = async (/** @type {AbortSignal} */ signal) => {
         if (resolver.exportPackage) {
           const exported = await resolver.exportPackage(handle);
+          signal.throwIfAborted();
+          await createValidationScheduler(signal, runtimeOptions.beforeContentWork).checkpoint();
           const bytes = extractExportBytes(exported);
-          const parsed = await parseAeroPackage(bytes);
+          const parsed = await parseAeroPackage(bytes, { signal, beforeContentWork: runtimeOptions.beforeContentWork });
           return { ...parsed, baseUrl: undefined };
         }
         if (!resolver.loadPackage || !resolver.readAsset) throw dataError("persistence_resolver_incomplete", "Persistence resolver needs exportPackage or loadPackage/readAsset");
@@ -166,7 +168,7 @@ export function createAeroContentRuntime(options = {}) {
       const localGeneration = generation;
       const previousVariant = selectedVariant;
       const previousModifiers = Array.isArray(previousVariant?.modifierIds) ? previousVariant.modifierIds : [];
-      const validated = await validateRuntimePackage(dataProperty(input, "package"), { declaredPackageHash: dataProperty(input, "packageHash") ?? null, supportedRulesetIds: runtimeOptions.supportedRulesetIds, supportedRecipeIds: runtimeOptions.supportedRecipeIds });
+      const validated = await validateRuntimePackage(dataProperty(input, "package"), { declaredPackageHash: dataProperty(input, "packageHash") ?? null, supportedRulesetIds: runtimeOptions.supportedRulesetIds, supportedRecipeIds: runtimeOptions.supportedRecipeIds, signal: activeAbort.signal, beforeContentWork: runtimeOptions.beforeContentWork }).catch((cause) => { checkGeneration(localGeneration); throw cause; });
       checkGeneration(localGeneration);
       if (validated.packageId !== packageId || validated.package.source.sourceHash !== loadedPackage.source.sourceHash || validated.song.audio?.contentHash !== loadedPackage.song.audio?.contentHash) throw dataError("boxing_reprocess_source_mismatch", "Replacement package does not match the loaded song and verified audio");
       const oldFlow = loadedPackage.charts.find((chart) => chart.mode === "flow");
@@ -202,7 +204,7 @@ export function createAeroContentRuntime(options = {}) {
         const validatedList = [];
         for (const input of inputs) {
           const wrapper = isPlainDataRecord(input) && Object.hasOwn(input, "package") ? input : { package: input };
-          const validated = await validateRuntimePackage(dataProperty(wrapper, "package"), { declaredPackageHash: /** @type {string | Readonly<Record<string, unknown>> | null} */ (dataProperty(wrapper, "packageHash") ?? null), supportedRulesetIds: runtimeOptions.supportedRulesetIds, supportedRecipeIds: runtimeOptions.supportedRecipeIds });
+          const validated = await validateRuntimePackage(dataProperty(wrapper, "package"), { declaredPackageHash: /** @type {string | Readonly<Record<string, unknown>> | null} */ (dataProperty(wrapper, "packageHash") ?? null), supportedRulesetIds: runtimeOptions.supportedRulesetIds, supportedRecipeIds: runtimeOptions.supportedRecipeIds, signal: activeAbort.signal, beforeContentWork: runtimeOptions.beforeContentWork }).catch((cause) => { checkGeneration(localGeneration); throw cause; });
           checkGeneration(localGeneration);
           validatedList.push(validated);
         }
@@ -439,14 +441,22 @@ export function createAeroContentRuntime(options = {}) {
   const service = Object.freeze(serviceValue);
   return service;
 
-  /** @param {() => Promise<unknown>} loader @param {DataRecord} publicSource @param {RuntimeLoadOptions} loadOptions */
+  /** @param {(signal: AbortSignal) => Promise<unknown>} loader @param {DataRecord} publicSource @param {RuntimeLoadOptions} loadOptions */
   async function startLoad(loader, publicSource, loadOptions) {
     assertOpen();
     activeAbort.abort(); activeAbort = new AbortController(); const localAbort = activeAbort; const localGeneration = ++generation;
     const externalAbort = () => localAbort.abort(); loadOptions.signal?.addEventListener("abort", externalAbort, { once: true });
+    if (loadOptions.signal?.aborted) localAbort.abort();
     clearLoaded(); reloadLoader = null; reloadOptions = {}; sourceSnapshot = publicSource; snapshot = makeSnapshot("loading", null); notifyAll();
     try {
-      const raw = await raceAbort(loader(), localAbort.signal); checkCurrent(localGeneration, localAbort.signal);
+      localAbort.signal.throwIfAborted();
+      // Direct input keeps its existing synchronous validation capture before waiting.
+      // Persistence export/URL loaders may do expensive work, so wait before invoking them.
+      if (runtimeOptions.beforeContentWork && publicSource.kind !== "direct") {
+        await createValidationScheduler(localAbort.signal, runtimeOptions.beforeContentWork).checkpoint();
+        checkCurrent(localGeneration, localAbort.signal);
+      }
+      const raw = await raceAbort(loader(localAbort.signal), localAbort.signal); checkCurrent(localGeneration, localAbort.signal);
       if (!isPlainDataRecord(raw)) throw dataError("content_source_invalid", "Content source loader returned an invalid record");
       const packageValue = raw.package;
       const packageAudio = audioDeclaration(packageValue);
@@ -454,10 +464,10 @@ export function createAeroContentRuntime(options = {}) {
       const songSuggestion = presentationSuggestion(packageValue);
       const suggestedBackground = backgroundFromSuggestion(songSuggestion);
       if (suggestedBackground?.url && !declarations.some((entry) => isPlainDataRecord(entry) && entry.url === suggestedBackground.url)) declarations.push({ path: pathFromUrl(suggestedBackground.url), kind: "background", url: suggestedBackground.url, hash: suggestedBackground.hash, critical: false });
-      const packageResult = await validateRuntimePackage(packageValue, { declaredPackageHash: raw.packageHash ?? null, supportedRulesetIds: runtimeOptions.supportedRulesetIds, supportedRecipeIds: runtimeOptions.supportedRecipeIds, signal: localAbort.signal });
+      const packageResult = await validateRuntimePackage(packageValue, { declaredPackageHash: raw.packageHash ?? null, supportedRulesetIds: runtimeOptions.supportedRulesetIds, supportedRecipeIds: runtimeOptions.supportedRecipeIds, signal: localAbort.signal, beforeContentWork: runtimeOptions.beforeContentWork });
       checkCurrent(localGeneration, localAbort.signal);
       const nextMusicalVariants = boundMusicalVariants(raw.musicalVariants, packageResult.package, packageResult.packageHash);
-      const loadedAssets = await loadPackageAssets(declarations, { fetch: runtimeOptions.fetch, baseUrl: typeof raw.baseUrl === "string" ? raw.baseUrl : loadOptions.baseUrl, signal: localAbort.signal, timeoutMs: runtimeOptions.timeoutMs, maximumAssetBytes: runtimeOptions.maximumAssetBytes });
+      const loadedAssets = await loadPackageAssets(declarations, { fetch: runtimeOptions.fetch, baseUrl: typeof raw.baseUrl === "string" ? raw.baseUrl : loadOptions.baseUrl, signal: localAbort.signal, timeoutMs: runtimeOptions.timeoutMs, maximumAssetBytes: runtimeOptions.maximumAssetBytes, beforeContentWork: runtimeOptions.beforeContentWork });
       checkCurrent(localGeneration, localAbort.signal);
       verifyPackageAudio(packageResult.song, loadedAssets);
       musicalVariants = nextMusicalVariants;
@@ -485,6 +495,10 @@ export function createAeroContentRuntime(options = {}) {
     if (!base) throw dataError("variant_not_found", "Content variant was not found");
     const key = `${variantId}|${[...modifiers].sort().join(",")}`;
     const cached = composedVariants.get(key); if (cached) return cached;
+    if (runtimeOptions.beforeContentWork) {
+      await createValidationScheduler(activeAbort.signal, runtimeOptions.beforeContentWork).checkpoint().catch((cause) => { checkGeneration(expectedGeneration); throw cause; });
+      checkGeneration(expectedGeneration);
+    }
     const composed = await composeRuntimeVariant(base, modifiers, String(packageId));
     checkGeneration(expectedGeneration);
     composedVariants.set(key, composed);
@@ -596,6 +610,8 @@ function normalizeRuntimeConfiguration(value) {
   if (!isPlainDataRecord(value)) throw dataError("runtime_options_invalid", "Runtime options must be a plain data record");
   const fetchValue = dataProperty(value, "fetch");
   const listenerError = dataProperty(value, "onListenerError");
+  const beforeContentWork = dataProperty(value, "beforeContentWork");
+  if (beforeContentWork !== undefined && typeof beforeContentWork !== "function") throw dataError("content_work_hook_invalid", "Content work callback must be a function");
   const resolverValue = dataProperty(value, "persistenceResolver");
   if (fetchValue !== undefined && typeof fetchValue !== "function") throw dataError("runtime_fetch_invalid", "Injected fetch must be a function");
   if (listenerError !== undefined && typeof listenerError !== "function") throw dataError("runtime_listener_invalid", "Listener error handler must be a function");
@@ -604,6 +620,7 @@ function normalizeRuntimeConfiguration(value) {
   return Object.freeze({
     fetch: /** @type {typeof globalThis.fetch | undefined} */ (fetchValue),
     onListenerError: /** @type {((error: unknown) => void) | undefined} */ (listenerError),
+    beforeContentWork: /** @type {((signal: AbortSignal) => Promise<void> | void) | undefined} */ (beforeContentWork),
     persistenceResolver: normalizePersistenceResolver(resolverValue),
     supportedRulesetIds,
     supportedRecipeIds,
