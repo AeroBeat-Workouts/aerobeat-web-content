@@ -40,7 +40,7 @@ Public exports:
 - `createAeroContentRuntime(options)`
 - `validateRuntimePackage(package, options)`
 - `assertCurrentFlowRulesetBinding(package)` — throws exact `flow_grid_reimport_required` when a stored Flow chart is still bound to the retired `flow_grid_v2` ruleset; the authoring/persistence boundary enforcement point for playback reimport
-- `composeRuntimeVariant(base, modifiers, packageId)`
+- `composeRuntimeVariant(base, modifiers, packageId, { inputKind? })`
 - canonical timing re-exports `createAuthoredBeatToTimelineMs(timing)`, `authoredBeatToTimelineMs(timing, beat)`, and `maximumAuthoredTimelineMs`
 - `aeroContentRuntimeCapabilities`
 - `aeroContentRuntimeDescriptor`
@@ -52,9 +52,9 @@ Per-instance runtime operations:
 - `loadExternalPackage(url, options)`
 - `loadPersistenceHandle(handle, options)`
 - `reload()`
-- `selectVariant(variantId, { modifierIds })`
+- `selectVariant(variantId, { modifierIds?, inputKind? })`
 - `setPlaybackState(state)`
-- `swapFutureVariant(variantId, { modifierIds })`
+- `swapFutureVariant(variantId, { modifierIds?, inputKind? })`
 - `loadSiblingPackages(packages)` / `getSiblingChartEvents(difficulty)` / `swapSiblingChart(difficulty, { switchAtMs, spawnLeadMs })`
 - `readAsset(path)`
 - `getMusicalVariants()` — validated, deeply frozen package-bound musical plans, or `null`
@@ -133,6 +133,14 @@ Runtime selection also accepts `seated`, `one_handed_left`, `one_handed_right`, 
 
 - **Speed** is identity-only here: `speed_slow` and `speed_fast` leave every authored target, hazard and resolved timestamp/interval unchanged. Assembly maps slow/default/fast to authoritative audio rates 0.75/1/1.25; content never retimes the chart. Selecting slow and fast together fails atomically. Misses, tracking/safety pauses and judgement remain truthful and gameplay-owned.
 
+### Played input context (camera Flow only)
+
+Native selection accepts optional `inputKind: "camera" | "xr"` alongside `modifierIds`; direct `composeRuntimeVariant` accepts it in a fourth options argument. Omission keeps legacy authored behavior until an explicit context is selected. Later omitted context preserves that chosen run context through mode transitions, paused future swaps and sibling difficulty requests. Selection cannot change it while running. New loads clear it. Hosts should pass the frozen native run input, not infer it from a modifier or current tracking availability.
+
+For camera Flow, an ordinary left note in outer column 3 plays with the right hand; a right note in outer column 0 plays with the left. Only the hand changes: authored cell, height, time, direction and source remain attached. Inner columns stay authored. Existing exact simultaneous crossed-pair conversion is unchanged; being in an arbitrary pair does not itself exempt a note. Appended lane-turn swings stay authored only when their full canonical beat matches an emitted `conversionTrace.flow[0].events` result with reason `selected-v1 derived song-modifier choreography`; private occurrence counts bound duplicate exemptions. No event-ID guessing or new authored schema is used.
+
+Mirror runs first, then camera near-hand, then existing accessibility. Explicit One-handed disables implicit correction and its selected physical hand still wins. XR and Boxing are unchanged. Without an applicable correction, context adds no public identity or provenance. Applicable composition uses the existing unranked/local-only path, with `provenance.playedInputKind: "camera"` bound into composed chart/variant identity. Package and authored chart bytes/hashes are never rewritten. `node scripts/validate-camera-flow-nearhand.js` exercises the actual public authoring converter and runtime selection/caches; it is source-only SDK evidence, not native browser or physical acceptance.
+
 Canonical musical-sidecar knee drops use the public `transformMusicalKneeCues(cues, modifierIds)` **before** `composeKneeTimedActions(snapshot, cues)`, so composition hashes the transformed actions. Input cues must already pass the producer's validator. Composition accepts the exact ordinary pairs Flow/`flow_colliders_v1`, Boxing/`boxing_collider_v1` and Boxing/`boxing_collider_vr_v1`; crossed mode/ruleset pairs remain invalid. This is not a new schema or loading path, and legacy `knee_left/right` leg beats are not reinterpreted.
 
 - Default, Seated and speed leave the exact cues unchanged. No beat or `authoredBeat` is invented, even inside BPM stops.
@@ -143,7 +151,7 @@ The composer internally invokes the public `retainOneHandedTimedEvents(resolvedE
 
 The caller owns atomic modifier conflicts (including Mirror + One-handed) and transforms cues before composition. Closed sidecar loading and combined retention are integrated here; assembly still owns actual selection and gameplay wiring. The helpers add no schema or snapshot mutation.
 
-These choices use the existing identity-bound, unranked/local-only composite path and propagate to resolved events and sibling difficulty charts. Incoming one-hand events at live sibling and future-only swap seams also respect retained targets' 400 ms recovery windows, including held intervals; retained frozen events never change. Removing all requested modifiers restores the exact authored chart and ranked identity. The original validated variant object returned by `validateRuntimePackage` carries private song timing for direct `composeRuntimeVariant` one-hand calls; reconstructed copies fail with `runtime_modifier_timing_required` rather than guessing timing. Consumer identity validators must separately support these **runtime-only** IDs; this package does not broaden canonical authored admission.
+These choices use the existing identity-bound, unranked/local-only composite path and propagate to resolved events and sibling difficulty charts. Incoming one-hand events at live sibling and future-only swap seams also respect retained targets' 400 ms recovery windows, including held intervals; retained frozen events never change. Removing all requested modifiers restores the exact authored chart and ranked identity unless the selected camera context still requires near-hand composition. The original validated variant object returned by `validateRuntimePackage` carries private song timing for direct `composeRuntimeVariant` one-hand calls; reconstructed copies fail with `runtime_modifier_timing_required` rather than guessing timing. Consumer identity validators must separately support these **runtime-only** IDs; this package does not broaden canonical authored admission.
 
 Resolved event envelopes own authoritative timeline milliseconds. Every event includes `centerTimestampMs` derived from authored `start` through the contract-owned snapshotted mapper over the exact anchor, strictly ordered tempo segments, and strictly ordered `{startBeat,durationMs}` stops; a stop contributes when `startBeat <= beat`. Authored intervals such as Flow obstacles, arcs, and bursts additionally expose immutable optional `intervalEndTimestampMs`, derived from authored `end` through that same mapper; instantaneous events omit interval keys and retain their existing exact envelope shape. Package validation rejects either derived timestamp when it is non-finite or exceeds the inclusive 24-hour runtime bound, so public snapshots cannot degrade overflow to JSON `null`. Authored beats and package/chart bytes and hashes are never rewritten.
 

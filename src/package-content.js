@@ -17,6 +17,8 @@ import { runtimeOnlyModifierIds, transformRuntimeBeats } from "./runtime-modifie
 /** Private timing and root references never enter authored bytes or snapshots. */
 const variantTiming = new WeakMap();
 const compositeRoots = new WeakMap();
+/** Exact chart occurrences of selected musical choreography; never raw schema. */
+const variantNearHandExemptions = new WeakMap();
 const runtimeModifierIds = Object.freeze([...mapModifierIds, ...runtimeOnlyModifierIds]);
 
 const FLOW_COLLIDERS_RULESET_ID = "flow_colliders_v1";
@@ -195,6 +197,28 @@ export async function validateRuntimePackage(packageValue, options = {}) {
   rejectLegacyCrossedGuards(charts);
   const semanticParityHashValue = await sha256Hex(await serialize(semanticParityProjection(packageRecord)));
   await scheduler.checkpoint();
+  const flowTrace = requireRecord(requireArray(requireRecord(packageRecord.conversionTrace, "flow_trace_invalid").flow, "flow_trace_invalid")[0], "flow_trace_invalid");
+  for (const variant of variants) if (variant.mode === "flow") {
+    // Consume full canonical beat occurrences, not event IDs or time alone.
+    const counts = new Map();
+    let visited = 0;
+    for (const event of requireArray(flowTrace.events, "flow_trace_invalid")) {
+      if (++visited % 128 === 0) await scheduler.checkpoint();
+      if (!isPlainDataRecord(event) || !isPlainDataRecord(event.result)) continue;
+      const result = event.result;
+      if (result.action !== "emit" || result.reason !== "selected-v1 derived song-modifier choreography" || !isPlainDataRecord(result.beat)) continue;
+      const key = await serialize(result.beat);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    if (!counts.size) continue;
+    const exempt = [];
+    for (const beat of requireArray(variant.chart.beats, "chart_beats_invalid")) {
+      const key = await serialize(beat), count = counts.get(key) ?? 0;
+      if (count) counts.set(key, count - 1);
+      exempt.push(count > 0);
+    }
+    variantNearHandExemptions.set(variant, Object.freeze(exempt));
+  }
   return Object.freeze({
     package: packageRecord,
     packageId,
@@ -231,16 +255,21 @@ export function assertCurrentFlowRulesetBinding(packageValue) {
  * @param {RuntimeVariant} base
  * @param {readonly string[]} requestedModifiers
  * @param {string} packageId
+ * @param {{inputKind?: 'camera' | 'xr'}} [context]
  * @returns {Promise<RuntimeVariant>}
  */
-export async function composeRuntimeVariant(base, requestedModifiers, packageId) {
+export async function composeRuntimeVariant(base, requestedModifiers, packageId, context = {}) {
+  const inputKind = context.inputKind ?? base.provenance.playedInputKind;
+  if (inputKind !== undefined && inputKind !== "camera" && inputKind !== "xr") throw dataError("selection_invalid", "Input kind must be camera or xr");
+  const cameraFlow = base.mode === "flow" && inputKind === "camera";
   let requested = normalizeModifiers(requestedModifiers);
   const modifiers = normalizeModifiers([...new Set([...base.modifierIds, ...requested])]);
   if (modifiers.includes("no_obstacles") && modifiers.includes("obstacle_visual_only")) throw dataError("modifier_conflict", "Obstacle accessibility modes are mutually exclusive");
   if (modifiers.includes("one_handed_left") && modifiers.includes("one_handed_right")) throw dataError("modifier_conflict", "Choose exactly one physical hand");
   if (modifiers.includes("speed_slow") && modifiers.includes("speed_fast")) throw dataError("modifier_conflict", "Choose exactly one playback speed");
   if (base.mode !== "flow" && modifiers.includes("no_bombs")) throw dataError("modifier_not_applicable", "No Bombs is available only for Flow");
-  if (modifiers.every((entry, index) => entry === base.modifierIds[index]) && modifiers.length === base.modifierIds.length) return base;
+  const sameModifiers = modifiers.every((entry, index) => entry === base.modifierIds[index]) && modifiers.length === base.modifierIds.length;
+  if (sameModifiers && base.provenance.playedInputKind === (cameraFlow ? "camera" : undefined)) return base;
   const root = compositeRoots.get(base);
   if (root) {
     requested = normalizeModifiers([...new Set([...base.provenance.requestedModifierIds, ...requested])]);
@@ -248,6 +277,8 @@ export async function composeRuntimeVariant(base, requestedModifiers, packageId)
   }
   const chartCopy = /** @type {Record<string, unknown>} */ (cloneMutable(base.chart));
   let beats = /** @type {Record<string, unknown>[]} */ (requireArray(chartCopy.beats, "chart_beats_invalid").map((beat) => /** @type {Record<string, unknown>} */ (cloneMutable(beat))));
+  const exemptFlags = variantNearHandExemptions.get(base) ?? [];
+  const nearHandExempt = new Set(beats.filter((beat, index) => exemptFlags[index]));
   if (modifiers.includes("no_squats")) beats = beats.filter((beat) => beat.type !== "squat");
   if (modifiers.includes("no_weaves")) beats = beats.filter((beat) => beat.type !== "weave_left" && beat.type !== "weave_right");
   if (modifiers.includes("no_obstacles")) beats = beats.filter((beat) => base.mode === "flow" ? beat.type !== "obstacle" : !["squat", "weave_left", "weave_right"].includes(String(beat.type)));
@@ -262,12 +293,15 @@ export async function composeRuntimeVariant(base, requestedModifiers, packageId)
       }
     }
   }
-  beats = transformRuntimeBeats(beats, modifiers, variantTiming.get(base));
+  const nearHandApplied = cameraFlow && !modifiers.some((id) => id === "one_handed_left" || id === "one_handed_right") && beats.some((beat) => beat.type === "note" && !nearHandExempt.has(beat) && ((beat.hand === "left" && Number(beat.placement) % 4 === 3) || (beat.hand === "right" && Number(beat.placement) % 4 === 0)));
+  if (!nearHandApplied && modifiers.length === base.modifierIds.length && modifiers.every((id, index) => id === base.modifierIds[index])) return base;
+  const playedContext = nearHandApplied ? { playedInputKind: "camera" } : {};
+  beats = transformRuntimeBeats(beats, modifiers, variantTiming.get(base), { cameraFlow, nearHandExempt });
   chartCopy.beats = beats;
-  const chartSuffixSeed = await sha256Hex(canonicalJson({ baseChartId: base.chartId, modifiers }));
+  const chartSuffixSeed = await sha256Hex(canonicalJson({ baseChartId: base.chartId, modifiers, ...playedContext }));
   const chartId = `${base.chartId}~mods-${chartSuffixSeed.slice(0, 12)}`;
   const variantId = base.mode === "flow"
-    ? `${base.variantId}~mods-${(await sha256Hex(canonicalJson({ baseVariantId: base.variantId, rulesetId: base.rulesetId, modifiers }))).slice(0, 12)}`
+    ? `${base.variantId}~mods-${(await sha256Hex(canonicalJson({ baseVariantId: base.variantId, rulesetId: base.rulesetId, modifiers, ...playedContext }))).slice(0, 12)}`
     : chartId;
   chartCopy.chartId = chartId;
   if (base.mode === "boxing") {
@@ -300,7 +334,7 @@ export async function composeRuntimeVariant(base, requestedModifiers, packageId)
     localOnly: true,
     mapHash: contentHash(mapHashValue),
     scoreIdentityHash: contentHash(scoreValue),
-    provenance: Object.freeze({ schema: "aerobeat/runtime_variant_provenance", version: 1, kind: "runtime_composite", baseVariantId: base.variantId, requestedModifierIds: Object.freeze(requested), effectiveModifierIds: Object.freeze([...modifiers]) }),
+    provenance: Object.freeze({ schema: "aerobeat/runtime_variant_provenance", version: 1, kind: "runtime_composite", baseVariantId: base.variantId, requestedModifierIds: Object.freeze(requested), effectiveModifierIds: Object.freeze([...modifiers]), ...playedContext }),
     chart: frozenChart
   });
   variantTiming.set(composite, variantTiming.get(base));

@@ -88,6 +88,8 @@ export function createAeroContentRuntime(options = {}) {
   let backgroundSnapshot = fallbackBackground();
   /** @type {SiblingSet | null} Same-song sibling difficulty charts held for live swaps. */
   let siblingSet = null;
+  /** @type {'camera' | 'xr' | undefined} Frozen while running; retained through mode/difficulty transitions. */
+  let selectedInputKind;
   let snapshot = makeSnapshot("idle", null);
 
   const serviceValue = {
@@ -176,14 +178,14 @@ export function createAeroContentRuntime(options = {}) {
       const newFlow = validated.package.charts.find((chart) => chart.mode === "flow");
       if (oldFlow.contentHash !== newFlow.contentHash || oldFlow.chartId !== newFlow.chartId || oldFlow.beats.length !== newFlow.beats.length) throw dataError("boxing_reprocess_flow_changed", "Replacement must preserve the loaded Flow chart");
       const target = validated.variants.find((variant) => variant.variantId === previousVariant?.variantId) ?? validated.variants.find((variant) => variant.rulesetId === previousVariant?.rulesetId) ?? validated.variants[0] ?? null;
-      const resolved = target && previousModifiers.length ? await composeRuntimeVariant(target, previousModifiers, String(packageId)) : target;
+      const resolved = target ? await composeRuntimeVariant(target, previousModifiers, String(packageId), { inputKind: selectedInputKind }) : target;
       checkGeneration(localGeneration);
       const nextEvents = resolved ? timelineFor(resolved, validated.beatToTimelineMs) : Object.freeze([]);
       const nextMusicalVariants = boundMusicalVariants(dataProperty(input, "musicalVariants"), validated.package, validated.packageHash);
       musicalVariants = nextMusicalVariants;
       loadedPackage = validated.package; loadedBeatToTimelineMs = validated.beatToTimelineMs; spawnTiming = validated.spawnTiming; packageHash = validated.packageHash;
       variantById = new Map(validated.variants.map((variant) => [variant.variantId, variant])); composedVariants.clear();
-      if (resolved && resolved !== target) composedVariants.set(`${target.variantId}|${[...previousModifiers].sort().join(",")}`, resolved);
+      if (resolved && resolved !== target) composedVariants.set(`${target.variantId}|${[...previousModifiers].sort().join(",")}|${selectedInputKind ?? ""}`, resolved);
       selectedVariant = resolved;
       siblingSet = null;
       setResolvedEvents(nextEvents, selectedVariant);
@@ -317,12 +319,15 @@ export function createAeroContentRuntime(options = {}) {
       if (!reloadLoader || !sourceSnapshot) throw dataError("reload_unavailable", "No content source is available to reload");
       return startLoad(reloadLoader, sourceSnapshot, reloadOptions);
     },
-    /** @param {string} variantId @param {{modifierIds?: readonly string[]}} [selection] */
+    /** @param {string} variantId @param {{modifierIds?: readonly string[], inputKind?: 'camera' | 'xr'}} [selection] */
     async selectVariant(variantId, selection = {}) {
       assertReady();
       const localGeneration = generation;
-      const target = await resolveVariant(requireBoundedString(variantId, "variant_identity_invalid", 256), normalizeModifierSelection(selection), localGeneration);
+      const inputKind = selectionInputKind(selection);
+      if (playbackState === "running" && inputKind !== selectedInputKind) throw dataError("variant_swap_running", "Played input context is frozen while running");
+      const target = await resolveVariant(requireBoundedString(variantId, "variant_identity_invalid", 256), normalizeModifierSelection(selection), localGeneration, inputKind);
       checkGeneration(localGeneration);
+      if (playbackState === "running" && inputKind !== selectedInputKind) throw dataError("variant_swap_running", "Played input context is frozen while running");
       if (playbackState === "running") {
         // A same-ruleset variant swap to a DIFFERENT variant (difficulty/modifier
         // change) is blocked while running: the run's scoring and event truth are
@@ -345,12 +350,14 @@ export function createAeroContentRuntime(options = {}) {
         const replacement = recoverableIncoming(preserved, future.filter((event) => Number(event.centerTimestampMs) >= playbackPositionMs && !preservedIds.has(String(event.eventId)) && eventTargetKeys(event).every((key) => !preservedTargets.has(key))), target);
         resolvedEvents = Object.freeze([...preserved, ...replacement].sort((left, right) => Number(left.centerTimestampMs) - Number(right.centerTimestampMs) || compareCodePoints(String(left.eventId), String(right.eventId))));
         selectedVariant = target;
+        selectedInputKind = inputKind;
         resetActiveSiblingDifficulty();
         renderEvents = resolvedEvents;
         publish();
         return target;
       }
       selectedVariant = target;
+      selectedInputKind = inputKind;
       resetActiveSiblingDifficulty();
       setResolvedEvents(timelineFor(target, requireTimingMapper()), target);
       publish();
@@ -361,14 +368,16 @@ export function createAeroContentRuntime(options = {}) {
      * remain the exact frozen objects already observed by gameplay.
      *
      * @param {string} variantId
-     * @param {{modifierIds?: readonly string[]}} [selection]
+     * @param {{modifierIds?: readonly string[], inputKind?: 'camera' | 'xr'}} [selection]
      */
     async swapFutureVariant(variantId, selection = {}) {
       assertReady();
       if (playbackState !== "paused") throw dataError("variant_swap_not_paused", "Future-target swaps require a paused session");
       const localGeneration = generation;
-      const target = await resolveVariant(requireBoundedString(variantId, "variant_identity_invalid", 256), normalizeModifierSelection(selection), localGeneration);
+      const inputKind = selectionInputKind(selection);
+      const target = await resolveVariant(requireBoundedString(variantId, "variant_identity_invalid", 256), normalizeModifierSelection(selection), localGeneration, inputKind);
       checkGeneration(localGeneration);
+      if (playbackState !== "paused") throw dataError("variant_swap_not_paused", "Future-target swaps require a paused session");
       const future = timelineFor(target, requireTimingMapper());
       // A MODE change (Flow <-> Boxing) re-resolves the FULL beat timeline for
       // the new mode: the old mode's events are structurally incompatible with
@@ -383,6 +392,7 @@ export function createAeroContentRuntime(options = {}) {
       const replacement = recoverableIncoming(preserved, future.filter((event) => Number(event.centerTimestampMs) >= playbackPositionMs && !preservedIds.has(String(event.eventId)) && eventTargetKeys(event).every((key) => !preservedTargets.has(key))), target);
       resolvedEvents = Object.freeze([...preserved, ...replacement].sort((left, right) => Number(left.centerTimestampMs) - Number(right.centerTimestampMs) || compareCodePoints(String(left.eventId), String(right.eventId))));
       selectedVariant = target;
+      selectedInputKind = inputKind;
       resetActiveSiblingDifficulty();
       renderEvents = resolvedEvents;
       publish();
@@ -489,18 +499,26 @@ export function createAeroContentRuntime(options = {}) {
     } finally { loadOptions.signal?.removeEventListener("abort", externalAbort); }
   }
 
-  /** @param {string} variantId @param {readonly string[]} modifiers @param {number} expectedGeneration */
-  async function resolveVariant(variantId, modifiers, expectedGeneration) {
+  /** @param {unknown} selection @returns {'camera' | 'xr' | undefined} */
+  function selectionInputKind(selection) {
+    if (!isPlainDataRecord(selection)) throw dataError("selection_invalid", "Variant selection must be a plain record");
+    const inputKind = dataProperty(selection, "inputKind");
+    if (inputKind === undefined) return selectedInputKind;
+    if (inputKind !== "camera" && inputKind !== "xr") throw dataError("selection_invalid", "Input kind must be camera or xr");
+    return inputKind;
+  }
+  /** @param {string} variantId @param {readonly string[]} modifiers @param {number} expectedGeneration @param {'camera' | 'xr'} [inputKind] */
+  async function resolveVariant(variantId, modifiers, expectedGeneration, inputKind) {
     checkGeneration(expectedGeneration);
     const base = variantById.get(variantId);
     if (!base) throw dataError("variant_not_found", "Content variant was not found");
-    const key = `${variantId}|${[...modifiers].sort().join(",")}`;
+    const key = `${variantId}|${[...modifiers].sort().join(",")}|${inputKind ?? ""}`;
     const cached = composedVariants.get(key); if (cached) return cached;
     if (runtimeOptions.beforeContentWork) {
       await createValidationScheduler(activeAbort.signal, runtimeOptions.beforeContentWork).checkpoint().catch((cause) => { checkGeneration(expectedGeneration); throw cause; });
       checkGeneration(expectedGeneration);
     }
-    const composed = await composeRuntimeVariant(base, modifiers, String(packageId));
+    const composed = await composeRuntimeVariant(base, modifiers, String(packageId), { inputKind });
     checkGeneration(expectedGeneration);
     composedVariants.set(key, composed);
     return composed;
@@ -517,11 +535,11 @@ export function createAeroContentRuntime(options = {}) {
     const current = selectedVariant;
     const base = current ? sibling.variants.find((variant) => variant.mode === current.mode && variant.rulesetId === current.rulesetId) : undefined;
     if (!current || !base) throw dataError("sibling_variant_unavailable", "Sibling difficulty has no chart for the selected mode and ruleset");
-    if (current.provenance.kind !== "runtime_composite") return base;
+    if (current.provenance.kind !== "runtime_composite" && selectedInputKind !== "camera") return base;
     const requested = Array.isArray(current.provenance.requestedModifierIds) ? /** @type {readonly string[]} */ (current.provenance.requestedModifierIds) : [];
-    const key = `${base.variantId}|${[...requested].sort().join(",")}`;
+    const key = `${base.variantId}|${[...requested].sort().join(",")}|${selectedInputKind ?? ""}`;
     const cached = sibling.composed.get(key); if (cached) return cached;
-    const composed = await composeRuntimeVariant(base, requested, sibling.packageId);
+    const composed = await composeRuntimeVariant(base, requested, sibling.packageId, { inputKind: selectedInputKind });
     checkGeneration(expectedGeneration);
     sibling.composed.set(key, composed);
     return composed;
@@ -533,7 +551,7 @@ export function createAeroContentRuntime(options = {}) {
     const charts = [...siblingSet.charts.values()].sort((left, right) => rank(left.difficulty) - rank(right.difficulty) || compareCodePoints(left.difficulty, right.difficulty));
     return Object.freeze({ songId: siblingSet.songId, activeDifficulty: siblingSet.activeDifficulty, charts: Object.freeze(charts.map((chart) => Object.freeze({ difficulty: chart.difficulty, packageId: chart.packageId, packageHash: chart.packageHash, variants: Object.freeze(chart.variants.map(publicVariant)) }))) });
   }
-  function clearLoaded() { musicalVariants = null; siblingSet = null; assets = []; variantById.clear(); composedVariants.clear(); selectedVariant = null; resolvedEvents = Object.freeze([]); renderEvents = Object.freeze([]); loadedPackage = null; loadedBeatToTimelineMs = null; spawnTiming = null; packageId = null; packageHash = null; contentLineage = null; themeSnapshot = null; backgroundSnapshot = fallbackBackground(); playbackState = "idle"; playbackPositionMs = 0; judgedEventIds.clear(); activeEventIds.clear(); }
+  function clearLoaded() { selectedInputKind = undefined; musicalVariants = null; siblingSet = null; assets = []; variantById.clear(); composedVariants.clear(); selectedVariant = null; resolvedEvents = Object.freeze([]); renderEvents = Object.freeze([]); loadedPackage = null; loadedBeatToTimelineMs = null; spawnTiming = null; packageId = null; packageHash = null; contentLineage = null; themeSnapshot = null; backgroundSnapshot = fallbackBackground(); playbackState = "idle"; playbackPositionMs = 0; judgedEventIds.clear(); activeEventIds.clear(); }
   /** @param {readonly DataRecord[]} events @param {RuntimeVariant | null} variant */
   function setResolvedEvents(events, variant) { resolvedEvents = events; renderEvents = variant ? events : Object.freeze([]); }
   function requireTimingMapper() { if (!loadedBeatToTimelineMs) throw dataError("song_timing_invalid", "Validated song timing is unavailable"); return loadedBeatToTimelineMs; }

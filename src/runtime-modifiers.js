@@ -75,12 +75,22 @@ export function retainOneHandedTimedEvents(resolvedEvents, modifierIds) {
  * @param {Beat[]} beats
  * @param {readonly string[]} modifiers
  * @param {(beat: number) => number} [beatToTimelineMs]
+ * @param {{cameraFlow?: boolean, nearHandExempt?: ReadonlySet<Beat>}} [context]
  * @returns {Beat[]}
  */
-export function transformRuntimeBeats(beats, modifiers, beatToTimelineMs) {
+export function transformRuntimeBeats(beats, modifiers, beatToTimelineMs, context = {}) {
   if (modifiers.includes("mirror")) for (const beat of beats) mirrorBeat(beat);
   const seated = modifiers.includes("seated");
   const hand = modifiers.includes("one_handed_left") ? "left" : modifiers.includes("one_handed_right") ? "right" : null;
+  // Physical One-handed always wins. This changes only the hand, never the
+  // authored cell, direction or timing. No blanket simultaneous-pair exemption:
+  // intentional musical swings are identified by exact retained trace beats.
+  if (context.cameraFlow && !hand) for (const beat of beats) {
+    if (beat.type !== "note" || context.nearHandExempt?.has(beat)) continue;
+    const column = Number(beat.placement) % 4;
+    if (beat.hand === "left" && column === 3) beat.hand = "right";
+    else if (beat.hand === "right" && column === 0) beat.hand = "left";
+  }
   if (seated || hand) {
     // Upper-body knee cues live outside beats; do not reinterpret old leg beats.
     beats = beats.filter((beat) => !/^(knee_|squat$|weave_|obstacle$|bomb$)/u.test(String(beat.type)));
