@@ -92,9 +92,17 @@ assert.equal(at(2)[0].hand, "right", "Flow->Boxing->Flow retains frozen camera c
 await runtime.swapSiblingChart("Normal", { switchAtMs: 3000 });
 assert.equal(runtime.getSnapshot().resolvedEvents.find((event) => event.authoredBeat.start === 14).authoredBeat.hand, "right");
 runtime.setPlaybackState({ state: "paused", positionMs: 0 });
+const frozenPaused = runtime.getSnapshot();
+await assert.rejects(() => runtime.selectVariant(flowId, { inputKind: "xr" }), { code: "variant_swap_running" });
+assert.equal(runtime.getSnapshot(), frozenPaused, "paused selection context refusal is atomic");
+await assert.rejects(() => runtime.swapFutureVariant(flowId, { inputKind: "xr" }), { code: "variant_swap_running" });
+assert.equal(runtime.getSnapshot(), frozenPaused, "paused future context refusal is atomic");
+runtime.setPlaybackState({ state: "idle", positionMs: 0 });
 await runtime.selectVariant(flowId, { inputKind: "xr" });
 const xrSibling = await runtime.getSiblingChartEvents("Normal");
-assert.equal(xrSibling.resolvedEvents.find((event) => event.authoredBeat.start === 2).authoredBeat.hand, "left", "sibling cache partitions camera/XR");
+assert.equal(xrSibling.resolvedEvents.find((event) => event.authoredBeat.start === 2).authoredBeat.hand, "left", "sibling cache partitions camera/XR across new idle runs");
+await runtime.selectVariant(flowId, { inputKind: "camera" });
+runtime.setPlaybackState({ state: "paused", positionMs: 0 });
 await runtime.swapFutureVariant(flowId, { inputKind: "camera" });
 assert.equal(at(2)[0].hand, "right");
 await runtime.swapFutureVariant(boxing.variantId);
@@ -106,7 +114,7 @@ assert.deepEqual(source, originalSource);
 runtime.destroy();
 
 // A paused swap can yield at the existing content gate; resuming during that
-// wait must not publish a different input context into the running chart.
+// wait must not publish any changed chart into the running session.
 let hold = false;
 let release = () => {};
 let entered = () => {};
@@ -121,7 +129,7 @@ await gated.loadPackage({ package: easyPackage, assets: [{ path: "song.ogg", has
 await gated.selectVariant(flowId, { inputKind: "xr" });
 gated.setPlaybackState({ state: "paused", positionMs: 0 });
 hold = true;
-const pending = gated.swapFutureVariant(flowId, { inputKind: "camera" });
+const pending = gated.swapFutureVariant(flowId, { inputKind: "xr", modifierIds: ["mirror"] });
 await enteredGate;
 gated.setPlaybackState({ state: "running", positionMs: 0 });
 const frozenDuringGate = gated.getSnapshot();

@@ -88,7 +88,7 @@ export function createAeroContentRuntime(options = {}) {
   let backgroundSnapshot = fallbackBackground();
   /** @type {SiblingSet | null} Same-song sibling difficulty charts held for live swaps. */
   let siblingSet = null;
-  /** @type {'camera' | 'xr' | undefined} Frozen while running; retained through mode/difficulty transitions. */
+  /** @type {'camera' | 'xr' | undefined} Frozen while running or paused; retained through mode/difficulty transitions. */
   let selectedInputKind;
   let snapshot = makeSnapshot("idle", null);
 
@@ -324,10 +324,10 @@ export function createAeroContentRuntime(options = {}) {
       assertReady();
       const localGeneration = generation;
       const inputKind = selectionInputKind(selection);
-      if (playbackState === "running" && inputKind !== selectedInputKind) throw dataError("variant_swap_running", "Played input context is frozen while running");
+      if ((playbackState === "running" || playbackState === "paused") && inputKind !== selectedInputKind) throw dataError("variant_swap_running", "Played input context is frozen for the active or paused run");
       const target = await resolveVariant(requireBoundedString(variantId, "variant_identity_invalid", 256), normalizeModifierSelection(selection), localGeneration, inputKind);
       checkGeneration(localGeneration);
-      if (playbackState === "running" && inputKind !== selectedInputKind) throw dataError("variant_swap_running", "Played input context is frozen while running");
+      if ((playbackState === "running" || playbackState === "paused") && inputKind !== selectedInputKind) throw dataError("variant_swap_running", "Played input context is frozen for the active or paused run");
       if (playbackState === "running") {
         // A same-ruleset variant swap to a DIFFERENT variant (difficulty/modifier
         // change) is blocked while running: the run's scoring and event truth are
@@ -375,9 +375,11 @@ export function createAeroContentRuntime(options = {}) {
       if (playbackState !== "paused") throw dataError("variant_swap_not_paused", "Future-target swaps require a paused session");
       const localGeneration = generation;
       const inputKind = selectionInputKind(selection);
+      if (inputKind !== selectedInputKind) throw dataError("variant_swap_running", "Played input context is frozen for the active or paused run");
       const target = await resolveVariant(requireBoundedString(variantId, "variant_identity_invalid", 256), normalizeModifierSelection(selection), localGeneration, inputKind);
       checkGeneration(localGeneration);
       if (playbackState !== "paused") throw dataError("variant_swap_not_paused", "Future-target swaps require a paused session");
+      if (inputKind !== selectedInputKind) throw dataError("variant_swap_running", "Played input context is frozen for the active or paused run");
       const future = timelineFor(target, requireTimingMapper());
       // A MODE change (Flow <-> Boxing) re-resolves the FULL beat timeline for
       // the new mode: the old mode's events are structurally incompatible with
