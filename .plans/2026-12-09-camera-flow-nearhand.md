@@ -1,6 +1,6 @@
 # Camera Flow near-hand producer patch
 
-Status: SDK implementation and checks complete; commit/push next. Owner: SDK producer Task Lead. Bead: aerobeat-web-content-mwg. Cross-reference: Rootfz8cg.11 (not a native parent).
+Status: complete; SDK implementation, checks, commit and push verified. Bead closed. Owner: SDK producer Task Lead. Bead: aerobeat-web-content-mwg. Cross-reference: Rootfz8cg.11 (not a native parent).
 
 ## Goal and boundaries
 Camera Flow notes on the far opposite outer column use the nearer hand without moving the authored cell or changing time, direction or source. Retain exact simultaneous crossed-pair conversion. Exempt selected musical choreography only by retained trace beat provenance. XR, Boxing and explicit One-handed remain unchanged. No raw schema, server, default bytes or Root edits.
@@ -14,4 +14,4 @@ Camera Flow notes on the far opposite outer column use the nearer hand without m
 Read-only child 591afa67-92d0-4fd7-b7cc-ffe24c482bc2 launch verified running, now complete. One demonstrated async paused-swap race could publish changed context if playback resumed during resolution. Fixed by rechecking paused state after await and protected by a real gated-runtime regression. Child's existing content/sibling checks and transform assertions passed; no other concrete scoped findings or unnecessary complexity. No follow-ups required.
 
 ## Acceptance and handoff
-Native acceptance tracker owns required functional rows `camera-flow` and `input-context`; source-only evidence, screenshots N/A. Parent owns Root binding/pin, real native compilation, combined build and browser/physical acceptance. No Root files touched. Baseline e4f42d7 was clean; intentional paths only. Next: commit/push producer branch and hand exact revision/API to Parent.
+Native acceptance tracker owns required functional rows `camera-flow` and `input-context`; source-only evidence, screenshots N/A. Parent owns Root binding/pin, real native compilation, combined build and browser/physical acceptance. No Root files touched. Baseline e4f42d7 was clean; intentional paths only. Product commit: 931649e4a97fbf376e84910afd9bc024438115ad, pushed to review/mixed-engine-cues with clean status. Next owner: Parent uses the reported optional inputKind API and runs normal native compilation/build/browser integration.
