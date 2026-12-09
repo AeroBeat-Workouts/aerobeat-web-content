@@ -1807,9 +1807,19 @@ async function verifyContentWorkDeferral(original) {
   const handle = { schema: "aerobeat/persistence_handle", version: 1, storage: "memory", namespace: "test.authored", key: "deferred", packageId: basePackage.packageId, packageHash: { schema: "aerobeat/content_hash", version: 1, algorithm: "sha256", value: packageHash } };
   const blocked = latch(), entered = latch();
   let exports = 0, checkpoints = 0;
+  /** @type {AbortSignal | undefined} */
+  let workSignal;
+  /** @param {AbortSignal} signal */
+  const beforeContentWork = (signal) => { assert.ok(signal instanceof AbortSignal); workSignal = signal; checkpoints++; entered.release(); return blocked.promise; };
   const runtime = createAeroContentRuntime({
-    beforeContentWork(signal) { assert.ok(signal instanceof AbortSignal); checkpoints++; entered.release(); return blocked.promise; },
-    persistenceResolver: { async exportPackage() { exports++; return bytes; } }
+    beforeContentWork,
+    persistenceResolver: { async exportPackage(suppliedHandle, options) {
+      exports++;
+      assert.equal(suppliedHandle.key, handle.key);
+      assert.equal(options?.signal, workSignal, "SDK export receives the current load's actual signal");
+      assert.equal(options?.beforeContentWork, beforeContentWork, "SDK gets the same optional callback for its own in-flight checkpoints");
+      return bytes;
+    } }
   });
   const pending = runtime.loadPersistenceHandle(handle);
   await entered.promise;
@@ -1821,6 +1831,7 @@ async function verifyContentWorkDeferral(original) {
   assert.equal(runtime.getSnapshot().packageHash.value, packageHash);
   assert.equal(JSON.stringify(runtime.getSnapshot()).includes("beforeContentWork"), false);
   runtime.destroy();
+  assert.equal(workSignal?.aborted, true, "SDK-forwarded operation signal is cancelled by runtime destruction");
 
   for (const action of ["abort", "replace", "destroy"]) {
     const hold = latch(), waiting = latch(), controller = new AbortController();

@@ -14,6 +14,7 @@ import { canonicalJson, cloneFrozenData, compareCodePoints, createValidationSche
 
 /** @typedef {ReturnType<typeof createAeroContentRuntime>} AeroContentRuntime */
 /** @typedef {Readonly<Record<string, unknown>>} DataRecord */
+/** @typedef {{signal?: AbortSignal, beforeContentWork?: (signal: AbortSignal) => Promise<void> | void}} PersistenceExportOptions */
 /** @typedef {import("./package-content.js").RuntimeVariant} RuntimeVariant */
 /** @typedef {import("./assets.js").LoadedAsset} LoadedAsset */
 /** @typedef {{difficulty: string, packageId: string, packageHash: Readonly<Record<string, unknown>>, variants: readonly RuntimeVariant[], beatToTimelineMs: (beat:number)=>number, composed: Map<string, RuntimeVariant>}} SiblingChart */
@@ -43,7 +44,7 @@ export const aeroContentRuntimeCapabilities = Object.freeze({
 /**
  * Create one content runtime for one connected `aero-game`.
  *
- * @param {{fetch?: typeof globalThis.fetch, persistenceResolver?: {loadPackage?: (handle: DataRecord) => Promise<unknown>, readAsset?: (handle: DataRecord, path: string) => Promise<Uint8Array>, exportPackage?: (handle: DataRecord) => Promise<unknown>}, supportedRulesetIds?: readonly string[], supportedRecipeIds?: readonly string[], beforeContentWork?: (signal: AbortSignal) => Promise<void> | void, onListenerError?: (error: unknown) => void}} [options]
+ * @param {{fetch?: typeof globalThis.fetch, persistenceResolver?: {loadPackage?: (handle: DataRecord) => Promise<unknown>, readAsset?: (handle: DataRecord, path: string) => Promise<Uint8Array>, exportPackage?: (handle: DataRecord, options?: PersistenceExportOptions) => Promise<unknown>}, supportedRulesetIds?: readonly string[], supportedRecipeIds?: readonly string[], beforeContentWork?: (signal: AbortSignal) => Promise<void> | void, onListenerError?: (error: unknown) => void}} [options]
  */
 export function createAeroContentRuntime(options = {}) {
   const runtimeOptions = normalizeRuntimeConfiguration(options);
@@ -135,7 +136,7 @@ export function createAeroContentRuntime(options = {}) {
       if (!resolver) throw dataError("persistence_resolver_unavailable", "No persistence resolver was injected");
       const loader = async (/** @type {AbortSignal} */ signal) => {
         if (resolver.exportPackage) {
-          const exported = await resolver.exportPackage(handle);
+          const exported = await resolver.exportPackage(handle, { signal, beforeContentWork: runtimeOptions.beforeContentWork });
           signal.throwIfAborted();
           await createValidationScheduler(signal, runtimeOptions.beforeContentWork).checkpoint();
           const bytes = extractExportBytes(exported);
@@ -635,7 +636,7 @@ function normalizePersistenceResolver(value) {
   if (!isPlainDataRecord(value)) throw dataError("persistence_resolver_invalid", "Persistence resolver must be a plain record");
   const loadPackage = dataProperty(value, "loadPackage"); const readAsset = dataProperty(value, "readAsset"); const exportPackage = dataProperty(value, "exportPackage");
   if ([loadPackage, readAsset, exportPackage].some((entry) => entry !== undefined && typeof entry !== "function")) throw dataError("persistence_resolver_invalid", "Persistence resolver operations must be functions");
-  return Object.freeze({ loadPackage: /** @type {((handle: DataRecord) => Promise<unknown>) | undefined} */ (loadPackage), readAsset: /** @type {((handle: DataRecord, path: string) => Promise<Uint8Array>) | undefined} */ (readAsset), exportPackage: /** @type {((handle: DataRecord) => Promise<unknown>) | undefined} */ (exportPackage) });
+  return Object.freeze({ loadPackage: /** @type {((handle: DataRecord) => Promise<unknown>) | undefined} */ (loadPackage), readAsset: /** @type {((handle: DataRecord, path: string) => Promise<Uint8Array>) | undefined} */ (readAsset), exportPackage: /** @type {((handle: DataRecord, options?: PersistenceExportOptions) => Promise<unknown>) | undefined} */ (exportPackage) });
 }
 /** @param {unknown} value @returns {RuntimeLoadOptions} */
 function normalizeLoadOptions(value) {

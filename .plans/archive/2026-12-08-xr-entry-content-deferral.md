@@ -40,6 +40,11 @@ No source outside content was edited. In particular app.js remains f4-owned; ind
 - No browser check/full npm check, Pico browser, Spark, dist build, private/public deployment or physical acceptance run. No separate test framework/gate. No raw trace, user records, tokens or network payloads in this commit.
 
 ## Remaining limits and handoffs
-SDK export Ut → synchronous j → generator Ze remains outside content. Parent was notified early to route its owner. A possible minimal owner patch is to schedule that generator from the existing async export validator, not globally turn all synchronous canonical callers async; exact API/byte/hash proof belongs to that owner.
+SDK export Ut → synchronous j → generator Ze remains outside content. Parent assigned SDK f4 to the approved230ms fix in its isolated e26 descendant. SDK byte/hash/privacy/cancellation proof and its pin belong to that owner.
+
+## Approved final SDK bridge follow-up
+The parent confirmed Root9b owns `createMenu({onXrEntry: () => game.holdContentForXrEntry()})`. The synchronous return is an idempotent release function; no await enters the trusted stack. Release follows two actual same-session native updates plus render, or denial/cancel/end/dispose. Root's per-instance callback passes through serviceGraph into content.
+
+Content now forwards `resolver.exportPackage(handle, { signal, beforeContentWork })` at its actual native export call and declares that optional second argument in the public resolver type and normalizer. A supporting SDK can pause already-started work at its own host-task checkpoints. Legacy resolvers may ignore the extra argument unchanged. The source regression checks callback and current-operation signal identity, plus signal abortion on runtime disposal; the existing resolver/real transport suites retain old implementations. No duplicate SDK edits, blind hash changes, timer/frame simulation or new mandatory API were added. Follow-up check results and exact pin are recorded in9mv/parent handoff.
 
 Already-running native capture/JSON parse/stringify/encoding/byte-copy/hash submission cannot be retroactively paused. Per-object key scans/sorts and per-chart event validation also remain atomic. This source slice does not prove the770ms task is eliminated, a strict8ms limit, or improved physical startup. Parent must profile the exact final installed combined build after Derrick's private publication.
