@@ -70,13 +70,16 @@ export async function prepareContent(operation, payload, options = {}) {
   options.signal?.throwIfAborted();
   if (operation === "encoded-family") {
     const encoded = /** @type {{jsonText: string, assets: unknown[], baseUrl?: string}} */ (payload);
-    let inputs;
-    try { inputs = JSON.parse(encoded.jsonText); }
+    let decoded;
+    try { decoded = JSON.parse(encoded.jsonText); }
     catch { throw dataError("encoded_family_json_invalid", "Encoded family is not valid JSON"); }
     options.signal?.throwIfAborted();
-    if (!Array.isArray(inputs) || inputs.length < 1 || inputs.length > 8 || inputs.some(entry => !isPlainDataRecord(entry) || !Object.hasOwn(entry, "package"))) throw dataError("encoded_family_invalid", "Encoded family must contain 1 to 8 normal package wrappers");
+    const bundle = isPlainDataRecord(decoded) && decoded.schema === "aerobeat/generated-converted-charts" && decoded.version === 1 ? decoded : null;
+    const inputs = Array.isArray(decoded) ? decoded : bundle?.packages;
+    if (!Array.isArray(inputs) || inputs.length < 1 || inputs.length > 8 || inputs.some(entry => !isPlainDataRecord(entry) || !Object.hasOwn(entry, "package"))) throw dataError("encoded_family_invalid", "Encoded family must be a generated v1 bundle or 1 to 8 normal wrappers");
     return prepareContent("family", inputs.map(entry => ({ package: entry.package, packageHash: entry.packageHash ?? null,
-      musicalVariants: entry.musicalVariants, assets: entry.assets ?? encoded.assets, baseUrl: encoded.baseUrl })), options);
+      musicalVariants: bundle ? bundle.musicalVariants : entry.musicalVariants,
+      assets: bundle ? encoded.assets : entry.assets ?? encoded.assets, baseUrl: encoded.baseUrl })), options);
   }
   if (operation === "packages") {
     const results = [];

@@ -394,6 +394,91 @@ try {
     checks++;
   }
 
+  // Native /package container compatibility stays worker-only and uses the
+  // same shared annotation/assets mapping as the existing host counterpart.
+  {
+    const container = { schema: "aerobeat/generated-converted-charts", version: 1,
+      packages: wrappers.map((wrapper, index) => ({ packageId: wrapper.package.packageId, difficulty: ["Easy", "Normal"][index],
+        packageHash: musicalVariants.chartBindings[index].packageHash, package: copy(wrapper.package),
+        musicalVariants: { schemaVersion: 999 }, assets: [] })),
+      musicalVariants: copy(musicalVariants), audioManifest: [{ path: "song.ogg", hash: hash(audio) }], songFilename: "song.ogg" };
+    const originalText = JSON.stringify(container);
+    const assets = [{ path: "song.ogg", bytes: audio.slice(), hash: hash(audio) }];
+    let posts = 0;
+    const adapterStart = adapters.length;
+    const containerOwner = runtime({}, { beforePost(message) {
+      if (message.kind !== "prepare") return;
+      posts++;
+      assert.equal(message.operation, "encoded-family");
+      assert.equal(message.payload.jsonText, originalText, "full original container text reaches the normal worker unchanged");
+      assert.deepEqual(Object.keys(message.payload).sort(), ["assets", "baseUrl", "jsonText"]);
+    } });
+    const sent = count();
+    const containerFamily = await bounded(containerOwner.prepareEncodedPackageFamily(originalText, { assets }));
+    assert.equal(posts, 1);
+    assert.equal(count() - sent, 1, "one worker request prepares the entire container");
+    const reply = adapters.slice(adapterStart).flatMap(adapter => adapter.received).find(message => message.kind === "result" && message.ok);
+    assert.ok(reply);
+    const returnedAudio = reply.result.map(record => record.assets.find(asset => asset.path === "song.ogg").bytes);
+    assert.equal(returnedAudio[0], returnedAudio[1], "container entries share verified options audio despite irrelevant local assets");
+    assert.notEqual(returnedAudio[0].buffer, assets[0].bytes.buffer);
+    assert.deepEqual(returnedAudio[0], audio);
+    assert.deepEqual(assets[0].bytes, audio);
+    const arrayOwner = runtime();
+    const arrayText = JSON.stringify(container.packages.map(entry => ({ package: entry.package, packageHash: entry.packageHash, musicalVariants: container.musicalVariants })));
+    const arrayBefore = count();
+    const arrayFamily = await bounded(arrayOwner.prepareEncodedPackageFamily(arrayText, { assets }));
+    assert.equal(count() - arrayBefore, 1, "array and container each dispatch once");
+    const reuseCount = count();
+    for (const id of [easyId, normalId]) {
+      const actual = await containerOwner.loadPreparedPackage(containerFamily, id);
+      const expected = await arrayOwner.loadPreparedPackage(arrayFamily, id);
+      assert.deepEqual(json(actual), json(expected), "container preserves normal package/asset hashes, activation and events");
+      frozen(actual);
+      assert.deepEqual(json(containerOwner.getMusicalVariants()), musicalVariants, "shared top-level sidecar wins over irrelevant entry-local data");
+      assert.deepEqual(json(containerOwner.getMusicalVariants()), json(arrayOwner.getMusicalVariants()));
+      frozen(containerOwner.getMusicalVariants());
+      assert.deepEqual(await containerOwner.readAsset("song.ogg"), audio);
+      await containerOwner.loadSiblingPackages(containerFamily);
+      await arrayOwner.loadSiblingPackages(arrayFamily);
+      assert.deepEqual(json(containerOwner.getSnapshot().siblingCharts), json(arrayOwner.getSnapshot().siblingCharts));
+    }
+    assert.equal(count(), reuseCount);
+    containerOwner.releasePreparedPackageFamily(containerFamily);
+    arrayOwner.releasePreparedPackageFamily(arrayFamily);
+
+    const otherOwner = runtime();
+    const refused = async (value, code) => assert.rejects(() => bounded(otherOwner.prepareEncodedPackageFamily(JSON.stringify(value), { assets })),
+      error => code ? error.code === code : error instanceof Error && !error.message.includes("worker regression did not settle"));
+    const badSharedHash = copy(container);
+    badSharedHash.musicalVariants.chartBindings[1].packageHash = `sha256:${"f".repeat(64)}`;
+    await refused(badSharedHash); // First member still binds; the second must independently fail.
+    const missingSecondBinding = copy(container);
+    missingSecondBinding.musicalVariants.chartBindings.splice(1, 1);
+    await refused(missingSecondBinding);
+    const wrongDeclaredHash = copy(container);
+    wrongDeclaredHash.packages[1].packageHash = `sha256:${"f".repeat(64)}`;
+    await refused(wrongDeclaredHash, "package_hash_mismatch");
+    const changedPackage = copy(container);
+    changedPackage.packages[1].package.song.songName = "changed without rebinding declared SHA";
+    await refused(changedPackage, "package_hash_mismatch");
+    for (const invalid of [
+      { ...container, schema: "wrong-container" }, { ...container, version: 2 }, { ...container, version: "1" },
+      { ...container, packages: undefined }, { ...container, packages: {} }, { ...container, packages: [] },
+      { ...container, packages: [null] }, { ...container, packages: [{}] }, { ...container, packages: Array(9).fill(container.packages[0]) }
+    ]) await refused(invalid, "encoded_family_invalid");
+    const unannotated = copy(container); delete unannotated.musicalVariants;
+    for (const entry of unannotated.packages) entry.musicalVariants = copy(musicalVariants);
+    const unannotatedFamily = await bounded(otherOwner.prepareEncodedPackageFamily(JSON.stringify(unannotated), { assets }));
+    for (const id of [easyId, normalId]) {
+      await otherOwner.loadPreparedPackage(unannotatedFamily, id);
+      assert.equal(otherOwner.getMusicalVariants(), null, "absent shared annotations never fall back to an entry-local sidecar");
+      assert.deepEqual(await otherOwner.readAsset("song.ogg"), audio);
+    }
+    otherOwner.releasePreparedPackageFamily(unannotatedFamily);
+    checks++;
+  }
+
   // Shared caller audio remains one verified owned copy across the genuine
   // worker family result, without detaching or borrowing the caller's buffer.
   const sharedInputs = copy(wrappers);
