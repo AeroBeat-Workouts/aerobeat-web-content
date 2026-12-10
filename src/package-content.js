@@ -234,6 +234,59 @@ export async function validateRuntimePackage(packageValue, options = {}) {
   });
 }
 
+/** @typedef {Awaited<ReturnType<typeof validateRuntimePackage>>} ValidatedPackage */
+/** @typedef {Omit<ValidatedPackage, "beatToTimelineMs"> & {nearHandExemptionFlags?: readonly (readonly boolean[] | null)[]}} PreparedPackageTransport */
+
+/** Internal transport only: retain aliases and private choreography occurrence flags.
+ * @param {ValidatedPackage} result @returns {PreparedPackageTransport}
+ */
+export function serializePreparedPackage(result) {
+  const { beatToTimelineMs: _mapper, ...data } = result;
+  return { ...data, nearHandExemptionFlags: result.variants.map(variant => variantNearHandExemptions.get(variant) ?? null) };
+}
+
+/** Restore SDK-owned worker data, not a caller-supplied validation marker.
+ * @param {PreparedPackageTransport} transported
+ * @param {{signal?: AbortSignal, beforeContentWork?: (signal: AbortSignal) => Promise<void> | void}} [options]
+ * @returns {Promise<ValidatedPackage>}
+ */
+export async function hydratePreparedPackage(transported, options = {}) {
+  options.signal?.throwIfAborted();
+  const { nearHandExemptionFlags, ...data } = transported;
+  const beatToTimelineMs = readTimingMapper(data.song);
+  const result = { ...data, beatToTimelineMs };
+  for (let index = 0; index < result.variants.length; index++) {
+    const variant = result.variants[index];
+    variantTiming.set(variant, beatToTimelineMs);
+    const flags = nearHandExemptionFlags?.[index];
+    if (flags) variantNearHandExemptions.set(variant, Object.freeze(flags));
+    // Validated catalogs contain base variants only; no composite root is set.
+  }
+  await freezePreparedData(result, options);
+  return result;
+}
+
+/** Freeze private received objects in place, preserving shared charts and asset bytes.
+ * Typed arrays remain byte capabilities, as at the ordinary asset boundary.
+ * @template T @param {T} value
+ * @param {{signal?: AbortSignal, beforeContentWork?: (signal: AbortSignal) => Promise<void> | void}} [options]
+ * @returns {Promise<T>}
+ */
+export async function freezePreparedData(value, options = {}) {
+  const seen = new WeakSet();
+  /** @param {unknown} current @returns {Generator<void, void, unknown>} */
+  function* freeze(current) {
+    yield;
+    if (!current || typeof current !== "object" || seen.has(current) || Object.isFrozen(current)
+      || ArrayBuffer.isView(current) || current instanceof ArrayBuffer) return;
+    seen.add(current);
+    for (const child of Object.values(current)) yield* freeze(child);
+    Object.freeze(current);
+  }
+  await createValidationScheduler(options.signal, options.beforeContentWork).run(freeze(value));
+  return value;
+}
+
 /**
  * Enforce the playback reimport boundary for the retired Flow Grid ruleset.
  *

@@ -1,0 +1,355 @@
+// @ts-check
+// Real production-worker transport through the public runtime. Source-only SDK
+// evidence: these synthetic assets are not browser, CSP or physical acceptance.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { Worker } from "node:worker_threads";
+import { canonicalJson, prefixedSha256, convertDifficulty, deriveBeatSaberSpawnTiming, exportConvertedPackages } from "@aerobeat/web-content-authoring";
+import { createAeroContentRuntime } from "../src/index.js";
+
+const audio = new TextEncoder().encode("worker preparation synthetic audio");
+const hash = bytes => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+const source = { colorNotes: [2, 4, 14, 54].map((start, sourceIndex) => ({ cell: 11, hand: "left", start, sourceIndex, direction: 2, angleOffset: 0 })), bombNotes: [], obstacles: [], sliders: [], burstSliders: [] };
+const converterOptions = { songToken: "worker-preparation", songName: "Worker preparation fixture", bpm: 120, noteJumpMovementSpeed: 10, noteJumpStartBeatOffset: 0, spawnTiming: deriveBeatSaberSpawnTiming(120, 10, 0), sourceProvider: "synthetic", sourceId: "worker-preparation", sourceVersionHash: "0".repeat(40), sourceInfoFormat: "v2", sourceInfoVersion: "2.1.0", sourceInfoHash: `sha256:${"0".repeat(64)}`, sourceBeatmapFormat: "v3", sourceBeatmapVersion: "3.3.0", sourceDifficultyHash: `sha256:${"0".repeat(64)}`, notePalette: null, audioPath: "song.ogg", audioContentHash: hash(audio) };
+const converted = await Promise.all(["Easy", "Normal"].map(difficulty => convertDifficulty(source, { ...converterOptions, difficulty, sourceDifficultyPath: `${difficulty}.dat` })));
+const wrappers = converted.map(result => ({ package: result.package, assets: [{ path: "song.ogg", bytes: audio.slice(), hash: hash(audio) }] }));
+const musicalVariants = {
+  schema: "aerobeat.musical-variants", schemaVersion: 1, plannerVersion: "1.0.0", durationMs: 28_000,
+  policy: { cueLeadMs: 500, recoveryMs: 500, maximumShiftMs: 2_000, minimumSpacingMs: 8_000, beatStep: 0.25 },
+  lateJudgementMs: 1_000, activityIntervalsMs: [],
+  chartBindings: await Promise.all(wrappers.map(async wrapper => ({ packageId: wrapper.package.packageId, packageHash: await prefixedSha256(canonicalJson(wrapper.package)), chartIds: wrapper.package.charts.map(chart => chart.chartId).sort() }))),
+  plans: [{ variant: "mixed", initialState: { mode: "flow" }, transitions: [{ id: "mixed:drop:worker-drop", sourceCandidateId: "worker-drop", sourceCandidateKind: "drop", cueTimeMs: 9_500, cutTimeMs: 10_000, authoredBeat: 20, state: { mode: "boxing" } }] }]
+};
+for (const wrapper of wrappers) wrapper.musicalVariants = musicalVariants;
+const easyId = wrappers[0].package.packageId;
+const normalId = wrappers[1].package.packageId;
+const liveRuntimes = new Set();
+const adapters = [];
+let checks = 0;
+
+// Only shim the browser transport. All parsing, validation, hashing, asset and
+// musical binding work is imported from the actual production worker module.
+function workerAdapter(control = {}) {
+  const workerUrl = new URL("../src/content-preparation-worker.js", import.meta.url).href;
+  const bootstrap = `const { parentPort } = require('node:worker_threads');
+    globalThis.self = globalThis;
+    self.postMessage = (message, transfer) => parentPort.postMessage(message, transfer);
+    self.addEventListener = (type, listener) => { if (type === 'message') self.onmessage = listener; };
+    const waiting = [];
+    parentPort.on('message', data => { if (self.onmessage) self.onmessage({ data }); else waiting.push(data); });
+    import(${JSON.stringify(workerUrl)}).then(() => { for (const data of waiting) self.onmessage({ data }); });`;
+  const node = new Worker(bootstrap, { eval: true });
+  const listeners = new Map();
+  const adapter = {
+    sent: [], received: [], held: [], terminated: false, onmessage: null, onerror: null,
+    postMessage(message, transfer) { this.sent.push(message); node.postMessage(message, transfer); },
+    addEventListener(type, listener) { const set = listeners.get(type) ?? new Set(); set.add(listener); listeners.set(type, set); },
+    removeEventListener(type, listener) { listeners.get(type)?.delete(listener); },
+    terminate() { this.terminated = true; return node.terminate(); },
+    deliver(type, event) { this[`on${type}`]?.(event); for (const listener of listeners.get(type) ?? []) listener(event); },
+    flush() { for (const event of this.held.splice(0)) this.deliver("message", event); }
+  };
+  node.on("message", data => { adapter.received.push(data); const event = { data }; if (control.hold && data?.kind === "result") { adapter.held.push(event); control.arrived?.(); } else adapter.deliver("message", event); });
+  node.on("error", error => adapter.deliver("error", { error, message: error.message, preventDefault() {} }));
+  adapters.push(adapter);
+  return adapter;
+}
+function runtime(options = {}, control = {}) {
+  const instance = createAeroContentRuntime({ preparationWorkerFactory: () => workerAdapter(control), ...options });
+  liveRuntimes.add(instance);
+  return instance;
+}
+const count = () => adapters.reduce((total, adapter) => total + adapter.sent.filter(message => message.kind === "prepare").length, 0);
+const copy = value => structuredClone(value);
+const json = value => JSON.parse(JSON.stringify(value));
+function frozen(value) {
+  if (!value || typeof value !== "object") return;
+  assert.ok(Object.isFrozen(value), "public snapshot nested records are frozen");
+  for (const child of Object.values(value)) frozen(child);
+}
+async function rejects(action, code) {
+  await assert.rejects(async () => action(), error => code ? error.code === code : error instanceof Error);
+  checks++;
+}
+function deferred() { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; }
+async function bounded(promise) {
+  let timer;
+  try { return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("worker regression did not settle within 10 seconds")), 10_000); })]); }
+  finally { clearTimeout(timer); }
+}
+
+try {
+  // Normal worker and inline loads must have exactly the same public content.
+  const inline = runtime({ preparationWorkerFactory: undefined });
+  const expected = await inline.loadPackage(copy(wrappers[0]));
+  const direct = runtime();
+  const input = copy(wrappers[0]);
+  const bytesBefore = input.assets[0].bytes.slice();
+  const before = count();
+  const actual = await bounded(direct.loadPackage(input));
+  assert.ok(count() > before, "normal loadPackage uses the injected real worker");
+  assert.deepEqual(json(actual), json(expected));
+  assert.deepEqual(input.assets[0].bytes, bytesBefore, "caller asset buffer was not detached");
+  frozen(actual);
+  assert.deepEqual(json(direct.getMusicalVariants()), musicalVariants);
+  frozen(direct.getMusicalVariants());
+  assert.throws(() => { actual.resolvedEvents[0].authoredBeat.hand = "right"; }, TypeError);
+  const read = await direct.readAsset("song.ogg");
+  assert.deepEqual(read, audio);
+  read.fill(0);
+  input.assets[0].bytes.fill(0);
+  input.package.song.title = "caller mutation";
+  assert.deepEqual(await direct.readAsset("song.ogg"), audio, "read and caller byte aliases cannot mutate owned audio");
+  checks++;
+
+  const familyRuntime = runtime();
+  const familyInputs = copy(wrappers);
+  const familyBefore = count();
+  const family = await bounded(familyRuntime.preparePackageFamily(familyInputs));
+  assert.equal(count() - familyBefore, 1, "one family batch, not one worker validation message per member");
+  const familyCount = count();
+  familyInputs[0].assets[0].bytes.fill(0);
+  familyInputs[0].package.charts[0].beats[0].start = 999;
+  familyInputs[0].musicalVariants.plans[0].transitions[0].cutTimeMs = 1;
+  const first = await familyRuntime.loadPreparedPackage(family, easyId);
+  assert.equal(first.packageId, easyId);
+  assert.deepEqual(json(familyRuntime.getMusicalVariants()), musicalVariants);
+  frozen(familyRuntime.getMusicalVariants());
+  assert.deepEqual(await familyRuntime.readAsset("song.ogg"), audio);
+  assert.deepEqual(json(first.resolvedEvents), json(expected.resolvedEvents));
+  const flow = first.variants.find(variant => variant.mode === "flow");
+  assert.ok(flow);
+  const camera = await familyRuntime.selectVariant(flow.variantId, { inputKind: "camera", modifierIds: ["one_handed_left"] });
+  assert.ok(familyRuntime.getSnapshot().resolvedEvents.every(event => event.authoredBeat.hand === "left"), "restored worker variants retain timing/accessibility context");
+  await familyRuntime.selectVariant(flow.variantId, { inputKind: "camera" });
+  assert.equal(familyRuntime.getSnapshot().resolvedEvents.find(event => event.authoredBeat.start === 2).authoredBeat.hand, "right", "camera near-hand context survives worker reconstruction");
+  await familyRuntime.loadSiblingPackages(family);
+  assert.equal((await familyRuntime.getSiblingChartEvents("Normal")).resolvedEvents.find(event => event.authoredBeat.start === 2).authoredBeat.hand, "right");
+  familyRuntime.setPlaybackState({ state: "paused", positionMs: 1000, judgedEventIds: [String(first.resolvedEvents[0].eventId)] });
+  const repeated = await familyRuntime.loadPreparedPackage(family, easyId);
+  assert.equal(repeated.playback.state, "idle");
+  assert.equal(repeated.playback.positionMs, 0);
+  assert.deepEqual(repeated.playback.judgedEventIds, []);
+  assert.equal(repeated.siblingCharts, null);
+  assert.equal(repeated.selectedVariant.variantId, first.selectedVariant.variantId);
+  assert.deepEqual(json(repeated.variants), json(first.variants));
+  assert.deepEqual(json(repeated.resolvedEvents), json(first.resolvedEvents), "fresh activation resets modifiers and input context");
+  await familyRuntime.loadPreparedPackage(family, normalId);
+  await familyRuntime.loadSiblingPackages(family);
+  assert.equal(count(), familyCount, "activation and sibling reuse never send another validation request");
+  frozen(familyRuntime.getSnapshot());
+  assert.ok(camera.variantId);
+  checks++;
+
+  // Shared caller audio remains one verified owned copy across the genuine
+  // worker family result, without detaching or borrowing the caller's buffer.
+  const sharedInputs = copy(wrappers);
+  const sharedAudio = audio.slice();
+  for (const wrapper of sharedInputs) wrapper.assets[0].bytes = sharedAudio;
+  const sharedOwner = runtime();
+  const adapterStart = adapters.length;
+  const sharedFamily = await bounded(sharedOwner.preparePackageFamily(sharedInputs));
+  const sharedAdapter = adapters.slice(adapterStart).find(adapter => adapter.sent.some(message => message.kind === "prepare" && message.operation === "family"));
+  assert.ok(sharedAdapter);
+  const sharedResult = sharedAdapter.received.find(message => message.kind === "result" && message.ok);
+  assert.ok(sharedResult);
+  const returnedAudio = sharedResult.result.map(record => record.assets.find(asset => asset.path === "song.ogg").bytes);
+  assert.equal(returnedAudio.length, 2);
+  assert.equal(returnedAudio[0], returnedAudio[1], "family members share the same verified returned byte object");
+  assert.equal(returnedAudio[0].buffer, returnedAudio[1].buffer, "real worker transport retains one shared audio buffer");
+  assert.notEqual(returnedAudio[0].buffer, sharedAudio.buffer, "owned worker bytes never alias caller storage");
+  assert.deepEqual(returnedAudio[0], audio);
+  assert.deepEqual(sharedAudio, audio, "shared caller input remains intact and non-detached");
+  sharedOwner.releasePreparedPackageFamily(sharedFamily);
+  checks++;
+
+  const sharedBadHash = copy(wrappers);
+  for (const wrapper of sharedBadHash) wrapper.assets[0].bytes = sharedAudio;
+  sharedBadHash[1].assets[0].hash = `sha256:${"f".repeat(64)}`;
+  await rejects(() => bounded(sharedOwner.preparePackageFamily(sharedBadHash)), "asset_hash_mismatch");
+
+  const foreign = runtime();
+  await rejects(() => foreign.loadPreparedPackage(family, easyId));
+  await rejects(() => familyRuntime.loadPreparedPackage({}, easyId));
+  await rejects(() => familyRuntime.loadPreparedPackage(json(family), easyId));
+  await rejects(() => familyRuntime.loadPreparedPackage(copy(family), easyId));
+  await rejects(() => familyRuntime.loadPreparedPackage(family, "missing-package"));
+  familyRuntime.releasePreparedPackageFamily(family);
+  await rejects(() => familyRuntime.loadPreparedPackage(family, easyId));
+  await rejects(() => familyRuntime.loadSiblingPackages(family));
+  const aborted = new AbortController(); aborted.abort();
+  await rejects(() => familyRuntime.preparePackageFamily(copy(wrappers), { signal: aborted.signal }));
+  const abortOwner = new AbortController();
+  const abortFamily = await familyRuntime.preparePackageFamily(copy(wrappers), { signal: abortOwner.signal });
+  abortOwner.abort();
+  await rejects(() => familyRuntime.loadPreparedPackage(abortFamily, easyId));
+
+  // Ordinary sibling arrays still take the normal worker validation path.
+  await direct.loadPackage(copy(wrappers[0]));
+  const siblingBefore = count();
+  await direct.loadSiblingPackages(wrappers.map(wrapper => wrapper.package));
+  assert.ok(count() > siblingBefore);
+  checks++;
+
+  for (const mutate of [
+    wrapper => { wrapper.packageHash = `sha256:${"0".repeat(64)}`; },
+    wrapper => { wrapper.package.charts[0].beats[0].start += 1; },
+    wrapper => { wrapper.assets[0].bytes[0] ^= 1; },
+    wrapper => { wrapper.musicalVariants = { schema: "aerobeat.musical-variants", schemaVersion: 999 }; },
+    wrapper => { wrapper.musicalVariants.chartBindings[0].packageHash = `sha256:${"f".repeat(64)}`; }
+  ]) {
+    const bad = copy(wrappers[0]); mutate(bad);
+    await rejects(() => direct.loadPackage(bad));
+    assert.notEqual(direct.getSnapshot().state, "ready", "failure clears stale playable state");
+    await rejects(() => familyRuntime.preparePackageFamily([bad]));
+  }
+  // Accessors/hidden fields must be rejected BEFORE structured clone sanitizes
+  // them. In particular, a getter must never execute in a transport adapter.
+  for (const location of ["package", "asset"]) {
+    const bad = copy(wrappers[0]);
+    let getterCalls = 0;
+    Object.defineProperty(location === "package" ? bad.package : bad.assets[0], "hostile", { enumerable: true, get() { getterCalls++; return 1; } });
+    const sent = count();
+    await rejects(() => direct.loadPackage(bad));
+    assert.equal(getterCalls, 0);
+    assert.equal(count(), sent, "descriptor refusal happens before worker postMessage");
+  }
+  const hidden = copy(wrappers[0]); Object.defineProperty(hidden.package, "hidden", { value: 1 });
+  await rejects(() => direct.loadPackage(hidden));
+  const badSecond = copy(wrappers); badSecond[1].assets[0].bytes[0] ^= 1;
+  await rejects(() => familyRuntime.preparePackageFamily(badSecond), "asset_hash_mismatch");
+
+  // Use the real public archive exporter, not a second binary test codec.
+  const bundle = { schema: "aerobeat/generated-converted-charts", version: 1, songFilename: "song.ogg", musicalVariants, packages: converted.map((result, index) => ({ difficulty: ["Easy", "Normal"][index], packageId: result.package.packageId, package: result.package, packageHash: musicalVariants.chartBindings[index].packageHash })) };
+  const exported = await exportConvertedPackages({ bundle, song: audio });
+  const metadataLength = new DataView(exported[0].bytes.buffer, exported[0].bytes.byteOffset).getUint32(8, true);
+  const metadata = JSON.parse(new TextDecoder().decode(exported[0].bytes.subarray(12, 12 + metadataLength)));
+  const handle = { schema: "aerobeat/persistence_handle", version: 1, storage: "memory", namespace: "worker-test", key: easyId, packageId: easyId, packageHash: { schema: "aerobeat/content_hash", version: 1, algorithm: "sha256", value: metadata.packageHash.replace(/^sha256:/, "") } };
+  let exportCalls = 0;
+  let exportError = null;
+  let archive = exported[0].bytes;
+  const persisted = runtime({ persistenceResolver: { async exportPackage(_handle, options) { exportCalls++; assert.ok(options.signal instanceof AbortSignal); if (exportError) throw exportError; return { bytes: archive }; } } });
+  const persistenceBefore = count();
+  await persisted.loadPersistenceHandle(handle);
+  assert.ok(count() > persistenceBefore, "normal persistence export parses/prepares in real worker");
+  assert.equal(exportCalls, 1);
+  await persisted.reload(); assert.equal(exportCalls, 2, "reload re-exports instead of silently retaining prepared content");
+  archive = exported[0].bytes.slice(); archive[archive.length - 1] ^= 1;
+  await rejects(() => persisted.reload()); assert.equal(exportCalls, 3);
+  assert.notEqual(persisted.getSnapshot().state, "ready");
+  exportError = new Error("deleted persistence handle");
+  await rejects(() => persisted.loadPersistenceHandle(handle));
+  archive = exported[0].bytes; exportError = null;
+  await persisted.loadPersistenceHandle(handle); assert.equal(persisted.getSnapshot().state, "ready");
+  const restoredExports = exportCalls;
+  await persisted.reload(); assert.equal(exportCalls, restoredExports + 1);
+  checks++;
+
+  // Cancellation while an injected host callback is pending must settle without
+  // waiting for that callback, then suppress its eventual stale continuation.
+  const gate = deferred(); const entered = deferred();
+  const held = runtime({ beforeContentWork: () => { entered.resolve(); return gate.promise; } });
+  const cancel = new AbortController();
+  const pending = held.loadPackage(copy(wrappers[0]), { signal: cancel.signal });
+  const rejected = rejects(() => bounded(pending));
+  await bounded(entered.promise); cancel.abort(); await rejected;
+  gate.resolve();
+  assert.notEqual(held.getSnapshot().state, "ready");
+
+  // Hold an actual worker reply, replace the generation, and deliver that reply
+  // late. No fabricated validated result is ever injected.
+  const arrived = deferred(); const control = { hold: true, arrived: arrived.resolve };
+  const late = runtime({}, control);
+  const firstLoad = late.loadPackage(copy(wrappers[0]));
+  const firstRejection = rejects(() => bounded(firstLoad));
+  await bounded(arrived.promise);
+  control.hold = false;
+  const replacement = late.loadPackage(copy(wrappers[1]));
+  for (const adapter of adapters) adapter.flush();
+  await firstRejection;
+  await bounded(replacement);
+  assert.equal(late.getSnapshot().packageId, normalId);
+  const destroyArrived = deferred(); const destroyControl = { hold: true, arrived: destroyArrived.resolve };
+  const dying = runtime({}, destroyControl);
+  const destroyedLoad = dying.loadPackage(copy(wrappers[0]));
+  const destroyedRejection = rejects(() => bounded(destroyedLoad));
+  await bounded(destroyArrived.promise); dying.destroy(); await destroyedRejection;
+  for (const adapter of adapters) adapter.flush();
+  assert.notEqual(dying.getSnapshot().state, "ready");
+
+  // Exercise real worker -> injected host fetch -> worker RPC without network.
+  const assetUrl = "https://worker-fixture.invalid/song.ogg";
+  const urlWrapper = () => ({ ...copy(wrappers[0]), assets: [{ path: "song.ogg", url: assetUrl, hash: hash(audio) }] });
+  for (const getOnly of [false, true]) {
+    let requests = 0;
+    const fetched = runtime({ fetch: async (url, options) => {
+      requests++;
+      assert.equal(url, assetUrl);
+      assert.equal(options.mode, "cors");
+      assert.equal(options.credentials, "omit");
+      assert.equal(options.redirect, "follow");
+      assert.ok(options.signal instanceof AbortSignal);
+      assert.equal(options.signal.aborted, false);
+      return { ok: true, status: 200, url: assetUrl,
+        headers: getOnly ? { get: name => name === "content-length" ? String(audio.length) : null } : new Headers({ "content-length": String(audio.length) }),
+        arrayBuffer: async () => audio.slice().buffer };
+    } });
+    const sent = count();
+    await bounded(fetched.loadPackage(urlWrapper()));
+    assert.equal(count() - sent, 1);
+    assert.equal(requests, 1);
+    assert.deepEqual(await fetched.readAsset("song.ogg"), audio);
+    assert.equal(fetched.getSnapshot().assets.find(asset => asset.path === "song.ogg").hash, hash(audio).slice(7));
+    assert.ok(adapters.some(adapter => adapter.received.some(message => message.kind === "fetch" && message.url === assetUrl)), "the genuine production worker issued asset fetch RPC");
+    checks++;
+  }
+  for (const scenario of [
+    { status: 503, length: "bad", code: "asset_http_failed", reads: 0 },
+    { status: 200, length: "bad", code: "asset_length_invalid", reads: 1 },
+    { status: 200, length: "999999999", code: "asset_too_large", reads: 1 },
+    { status: 200, length: String(audio.length), code: "cors_unreadable", reads: 1 }
+  ]) {
+    let reads = 0;
+    const failedFetch = runtime({ fetch: async () => ({ ok: scenario.status === 200, status: scenario.status, url: assetUrl,
+      headers: new Headers({ "content-length": scenario.length }),
+      async arrayBuffer() { reads++; throw new TypeError("body read refused"); } }) });
+    await rejects(() => bounded(failedFetch.loadPackage(urlWrapper())), scenario.code);
+    assert.equal(reads, scenario.reads, "HTTP failure skips body; HTTP/length refusal takes precedence over body failure");
+    assert.notEqual(failedFetch.getSnapshot().state, "ready");
+  }
+  const corsFailure = runtime({ fetch: async () => { throw new TypeError("synthetic CORS rejection without code"); } });
+  await rejects(() => bounded(corsFailure.loadPackage(urlWrapper())), "cors_unreadable");
+
+  const fetchEntered = deferred(); const fetchAborted = deferred();
+  let inflightSignal;
+  const cancelledFetch = runtime({ fetch: async (_url, options) => {
+    inflightSignal = options.signal;
+    inflightSignal.addEventListener("abort", () => fetchAborted.resolve(), { once: true });
+    fetchEntered.resolve();
+    // Deliberately ignore cancellation at the response promise: SDK ownership
+    // must still settle the load and propagate abort to this real host request.
+    return new Promise(() => {});
+  } });
+  const fetchController = new AbortController();
+  const fetchLoad = cancelledFetch.loadPackage(urlWrapper(), { signal: fetchController.signal });
+  const fetchRejection = rejects(() => bounded(fetchLoad));
+  await bounded(fetchEntered.promise);
+  fetchController.abort();
+  await bounded(fetchAborted.promise);
+  await fetchRejection;
+  assert.equal(inflightSignal.aborted, true);
+  assert.notEqual(cancelledFetch.getSnapshot().state, "ready");
+
+  // A browser-worker/CSP construction or transport failure is explicit. An
+  // injected failure must never turn into a successful inline fallback.
+  const denied = runtime({ preparationWorkerFactory() { throw new DOMException("Worker denied by CSP", "SecurityError"); } });
+  await rejects(() => denied.loadPackage(copy(wrappers[0])));
+  assert.notEqual(denied.getSnapshot().state, "ready");
+  const broken = runtime({ preparationWorkerFactory: () => ({ postMessage() { throw new Error("worker transport failed"); }, addEventListener() {}, removeEventListener() {}, terminate() {} }) });
+  await rejects(() => broken.loadPackage(copy(wrappers[0])));
+  assert.notEqual(broken.getSnapshot().state, "ready");
+  console.log(`Worker preparation regression passed (${checks} assertion groups; ${adapters.length} genuine Node workers).`);
+} finally {
+  for (const instance of liveRuntimes) instance.destroy();
+  await Promise.all(adapters.map(adapter => adapter.terminate()));
+}

@@ -81,7 +81,7 @@ export async function parseAeroPackage(bytes, options = {}) {
  * Load and verify explicit package asset descriptors.
  *
  * @param {unknown} value
- * @param {{fetch?: typeof globalThis.fetch, baseUrl?: string, signal?: AbortSignal, timeoutMs?: number, maximumAssetBytes?: number, beforeContentWork?: (signal: AbortSignal) => void | Promise<void>}} [options]
+ * @param {{fetch?: typeof globalThis.fetch, baseUrl?: string, signal?: AbortSignal, timeoutMs?: number, maximumAssetBytes?: number, beforeContentWork?: (signal: AbortSignal) => void | Promise<void>, verifiedByteCopies?: WeakMap<object, {bytes: Uint8Array, hash: string | null}>}} [options]
  */
 export async function loadPackageAssets(value, options = {}) {
   const scheduler = createValidationScheduler(options.signal, options.beforeContentWork);
@@ -104,7 +104,11 @@ export async function loadPackageAssets(value, options = {}) {
     const hash = normalizeHash(entry.hash);
     if (critical && !hash) throw dataError("asset_hash_missing", `Critical asset ${path} has no declared SHA-256`);
     const url = normalizeAssetUrl(entry.url, options.baseUrl);
-    let bytes = normalizeBytes(entry.bytes);
+    // A family operation may reuse only its own already copied/verified bytes,
+    // keyed by the exact input byte object, never by a caller's asserted hash.
+    const byteKey = isByteArray(entry.bytes) || entry.bytes instanceof ArrayBuffer ? entry.bytes : null;
+    const cachedBytes = byteKey ? options.verifiedByteCopies?.get(byteKey) : undefined;
+    let bytes = cachedBytes?.bytes ?? normalizeBytes(entry.bytes);
     let readable = bytes !== null;
     let status = /** @type {"ready" | "fallback"} */ ("ready");
     let errorCode = null;
@@ -116,7 +120,9 @@ export async function loadPackageAssets(value, options = {}) {
       if (totalBytes > maximumTotalAssetBytes) throw dataError("assets_too_large", "Package assets exceed the total byte limit");
       readable = true;
       await scheduler.checkpoint();
-      if (hash && await sha256Hex(bytes) !== hash) throw dataError("asset_hash_mismatch", `Asset ${path} failed SHA-256 verification`);
+      const actualHash = hash ? cachedBytes?.hash ?? await sha256Hex(bytes) : cachedBytes?.hash ?? null;
+      if (hash && actualHash !== hash) throw dataError("asset_hash_mismatch", `Asset ${path} failed SHA-256 verification`);
+      if (byteKey) options.verifiedByteCopies?.set(byteKey, { bytes, hash: actualHash });
       await scheduler.checkpoint();
     } catch (cause) {
       options.signal?.throwIfAborted();

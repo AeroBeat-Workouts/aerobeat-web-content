@@ -51,6 +51,7 @@ Per-instance runtime operations:
 - `loadPackage(packageOrWrapper, options)`
 - `loadExternalPackage(url, options)`
 - `loadPersistenceHandle(handle, options)`
+- `preparePackageFamily(packages, options)` / `loadPreparedPackage(family, packageId, options)` / `releasePreparedPackageFamily(family)`
 - `reload()`
 - `selectVariant(variantId, { modifierIds?, inputKind? })`
 - `setPlaybackState(state)`
@@ -62,6 +63,25 @@ Per-instance runtime operations:
 - `getCapabilities()` / `destroy()`
 
 Direct wrappers use `{ package, packageHash?, assets, musicalVariants? }`. Asset descriptors use `{ path, kind?, hash?, url?, bytes?, critical? }`. Raw bytes are accepted only by explicit load/read boundaries and are copied; they never enter public state.
+
+### Worker preparation and family reuse
+
+Browser `loadPackage`, `loadPersistenceHandle` (including normal export parsing), and `loadSiblingPackages(packages)` perform the existing package/chart/audio hash, semantic, musical-binding and asset validation in an SDK module worker. An unavailable, blocked or failed worker rejects; it never silently runs that heavy preparation on the browser thread. The normal Node/server path remains supported without a browser worker. The optional `preparationWorkerFactory` configuration supplies a compatible Worker transport, including genuine Node workers in the focused regression. Injected fetch/resolver functions stay host-owned; response bytes and linked cancellation cross the worker boundary. Input bytes are not detached. Validated worker asset buffers return by transfer.
+
+For a direct same-song family, prepare once without changing current playback:
+
+```js
+const family = await runtime.preparePackageFamily(packageWrappers, { signal });
+await runtime.loadPreparedPackage(family, selectedPackageId, presentationOptions);
+await runtime.loadSiblingPackages(family);
+// Ordinary variant selection, audio ownership and playback/reset remain unchanged.
+// Release after the caller no longer needs this family for activation or reload.
+runtime.releasePreparedPackageFamily(family);
+```
+
+A family has 1–8 normal wrappers and unique package IDs. The empty frozen handle belongs only to its creating runtime; copying it, asserting a hash, or adding a wrapper marker cannot create a prepared result. Each member and asset passes normal preparation before a handle is returned. Activation and sibling holding use those owned immutable packages without another worker dispatch, hash/evidence scan or package clone. Sibling song/timing/difficulty checks remain unchanged. `loadPreparedPackage` permits normal presentation options and a load signal, but rejects asset/hash/base-URL overrides. It resets live selection, events and playback like `loadPackage`; reload reuses that direct owned family. Ordinary persistence loads/reloads always consult their resolver again, so deletion and replacement still take effect. Abort invalidates family reuse; release cancels pending uses, and destroy cancels all preparation. Release does not clear already active content or held siblings.
+
+Not all host cost disappears: descriptor-safe caller package/sidecar capture remains necessary because structured clone erases hidden fields and prototypes. Submission/delivery, cooperative in-place freezing of owned results, timing-function restoration and live event/snapshot/variant projection also remain host work. This SDK slice does not establish browser CSP compatibility, installed performance or either headset's frame/countdown budget. `npm run test:unit` includes the actual-production-worker transport regression in `scripts/validate-worker-preparation.js`; no browser runner is used there.
 
 `loadExternalPackage` reads package JSON, not binary archives. Existing `loadPersistenceHandle` with a resolver's `exportPackage` reads `AEROPKG1` bytes. Metadata version1 retains its exact five-key schema. Explicit version2 adds only `musicalVariants`, validated with the public authoring validator and bound to the actual package hash and exact chart IDs. The song-package v6 schema is unchanged.
 

@@ -7,9 +7,10 @@ import {
   isThemeDescriptor,
   serviceIds
 } from "@aerobeat/web-contracts";
-import { validateMusicalVariantPackageBinding } from "@aerobeat/web-content-authoring/musical-variant-annotations";
-import { loadPackageAssets, normalizeAssetPath, parseAeroPackage, publicAssetSnapshots } from "./assets.js";
+import { normalizeAssetPath, publicAssetSnapshots } from "./assets.js";
 import { composeRuntimeVariant, validateRuntimePackage } from "./package-content.js";
+import { createContentPreparation } from "./content-preparation.js";
+import { boundMusicalVariants, captureContentRecord } from "./content-preparation-core.js";
 import { canonicalJson, cloneFrozenData, compareCodePoints, createValidationScheduler, dataError, dataProperty, diagnosticString, isPlainDataRecord, runtimePackageDataLimits } from "./runtime-data.js";
 
 /** @typedef {ReturnType<typeof createAeroContentRuntime>} AeroContentRuntime */
@@ -44,10 +45,15 @@ export const aeroContentRuntimeCapabilities = Object.freeze({
 /**
  * Create one content runtime for one connected `aero-game`.
  *
- * @param {{fetch?: typeof globalThis.fetch, persistenceResolver?: {loadPackage?: (handle: DataRecord) => Promise<unknown>, readAsset?: (handle: DataRecord, path: string) => Promise<Uint8Array>, exportPackage?: (handle: DataRecord, options?: PersistenceExportOptions) => Promise<unknown>}, supportedRulesetIds?: readonly string[], supportedRecipeIds?: readonly string[], beforeContentWork?: (signal: AbortSignal) => Promise<void> | void, onListenerError?: (error: unknown) => void}} [options]
+ * @param {{fetch?: typeof globalThis.fetch, preparationWorkerFactory?: () => Worker, persistenceResolver?: {loadPackage?: (handle: DataRecord) => Promise<unknown>, readAsset?: (handle: DataRecord, path: string) => Promise<Uint8Array>, exportPackage?: (handle: DataRecord, options?: PersistenceExportOptions) => Promise<unknown>}, supportedRulesetIds?: readonly string[], supportedRecipeIds?: readonly string[], beforeContentWork?: (signal: AbortSignal) => Promise<void> | void, onListenerError?: (error: unknown) => void}} [options]
  */
 export function createAeroContentRuntime(options = {}) {
   const runtimeOptions = normalizeRuntimeConfiguration(options);
+  const preparation = createContentPreparation(runtimeOptions);
+  // Only this runtime's completed normal preparations can populate this registry.
+  const preparedFamilies = new WeakMap();
+  const familyCleanups = new Set();
+  let reloadPrepared = null;
   const listeners = new Set();
   let generation = 0;
   let activeAbort = new AbortController();
@@ -106,6 +112,59 @@ export function createAeroContentRuntime(options = {}) {
       const loader = async () => ({ package: dataProperty(wrapper, "package"), packageHash: dataProperty(wrapper, "packageHash") ?? normalizedOptions.packageHash ?? null, assets: dataProperty(wrapper, "assets") ?? normalizedOptions.assets ?? [], musicalVariants: dataProperty(wrapper, "musicalVariants"), baseUrl: normalizedOptions.baseUrl });
       return startLoad(loader, Object.freeze({ kind: "direct", id: "direct-package" }), normalizedOptions);
     },
+    /** Normally validate and own a reusable direct family without selecting it.
+     * @param {readonly unknown[]} inputs @param {RuntimeLoadOptions} [loadOptions]
+     */
+    async preparePackageFamily(inputs, loadOptions = {}) {
+      assertOpen();
+      const normalized = normalizeLoadOptions(loadOptions);
+      if (!Array.isArray(inputs) || inputs.length < 1 || inputs.length > 8) throw dataError("sibling_inputs_invalid", "A prepared family needs 1 to 8 packages");
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      const cleanup = () => { normalized.signal?.removeEventListener("abort", abort); controller.abort(); familyCleanups.delete(cleanup); };
+      normalized.signal?.addEventListener("abort", abort, { once: true });
+      if (normalized.signal?.aborted) abort();
+      familyCleanups.add(cleanup);
+      try {
+        const captured = inputs.map(input => {
+          const wrapper = isPlainDataRecord(input) && Object.hasOwn(input, "package") ? input : { package: input };
+          return captureContentRecord({ package: dataProperty(wrapper, "package"), packageHash: dataProperty(wrapper, "packageHash") ?? normalized.packageHash ?? null,
+            assets: dataProperty(wrapper, "assets") ?? normalized.assets ?? [], musicalVariants: dataProperty(wrapper, "musicalVariants"), baseUrl: normalized.baseUrl });
+        });
+        const records = await preparation.prepare("family", captured, controller.signal);
+        assertOpen();
+        controller.signal.throwIfAborted();
+        if (new Set(records.map(record => record.packageResult.packageId)).size !== records.length) throw dataError("prepared_family_duplicate", "Prepared package IDs must be unique");
+        const handle = Object.freeze({});
+        preparedFamilies.set(handle, { records, signal: controller.signal, cleanup });
+        return handle;
+      } catch (cause) {
+        const aborted = controller.signal.aborted;
+        cleanup();
+        if (aborted) throw dataError("operation_aborted", "Content preparation was cancelled");
+        throw cause;
+      }
+    },
+    /** Activate only this runtime's completed normal preparation, with normal reset.
+     * @param {object} handle @param {string} selectedPackageId @param {RuntimeLoadOptions} [loadOptions]
+     */
+    loadPreparedPackage(handle, selectedPackageId, loadOptions = {}) {
+      assertOpen();
+      const family = requirePreparedFamily(handle);
+      const normalized = normalizeLoadOptions(loadOptions);
+      if (normalized.assets !== undefined || normalized.assetHashes !== undefined || normalized.packageHash !== undefined || normalized.baseUrl !== undefined) throw dataError("prepared_family_options_invalid", "Prepared assets and hashes cannot be overridden");
+      const record = family.records.find(entry => entry.packageResult.packageId === selectedPackageId);
+      if (!record) throw dataError("prepared_package_missing", "Package is not in this prepared family");
+      return startLoad(async () => null, Object.freeze({ kind: "direct", id: "direct-package" }), normalized, { record, signal: family.signal });
+    },
+    /** Release owned buffers and cancel any in-flight use of this family.
+     * @param {object} handle
+     */
+    releasePreparedPackageFamily(handle) {
+      assertOpen();
+      const family = requirePreparedFamily(handle);
+      family.cleanup(); preparedFamilies.delete(handle);
+    },
     /**
      * Load a CORS-readable external package JSON URL.
      *
@@ -142,8 +201,8 @@ export function createAeroContentRuntime(options = {}) {
           signal.throwIfAborted();
           await createValidationScheduler(signal, runtimeOptions.beforeContentWork).checkpoint();
           const bytes = extractExportBytes(exported);
-          const parsed = await parseAeroPackage(bytes, { signal, beforeContentWork: runtimeOptions.beforeContentWork });
-          return { ...parsed, baseUrl: undefined };
+          // Parse and verify the normal export inside the preparation worker too.
+          return bytes;
         }
         if (!resolver.loadPackage || !resolver.readAsset) throw dataError("persistence_resolver_incomplete", "Persistence resolver needs exportPackage or loadPackage/readAsset");
         const loaded = await resolver.loadPackage(handle);
@@ -196,21 +255,25 @@ export function createAeroContentRuntime(options = {}) {
      * Hold same-song sibling difficulty packages for live chart swaps. The loaded
      * package must be one of them; all must share song identity and exact timing.
      *
-     * @param {readonly unknown[]} inputs Package records or `{package, packageHash}` wrappers.
+     * @param {readonly unknown[] | object} inputs Package records, `{package, packageHash}` wrappers, or this runtime's prepared-family handle.
      */
     async loadSiblingPackages(inputs) {
       assertReady();
       const localGeneration = generation;
       const previous = siblingSet;
       try {
-        if (!Array.isArray(inputs) || inputs.length < 1 || inputs.length > 8) throw dataError("sibling_inputs_invalid", "Sibling packages must be an array of 1 to 8 packages");
-        const validatedList = [];
-        for (const input of inputs) {
-          const wrapper = isPlainDataRecord(input) && Object.hasOwn(input, "package") ? input : { package: input };
-          const validated = await validateRuntimePackage(dataProperty(wrapper, "package"), { declaredPackageHash: /** @type {string | Readonly<Record<string, unknown>> | null} */ (dataProperty(wrapper, "packageHash") ?? null), supportedRulesetIds: runtimeOptions.supportedRulesetIds, supportedRecipeIds: runtimeOptions.supportedRecipeIds, signal: activeAbort.signal, beforeContentWork: runtimeOptions.beforeContentWork }).catch((cause) => { checkGeneration(localGeneration); throw cause; });
-          checkGeneration(localGeneration);
-          validatedList.push(validated);
+        let validatedList;
+        if (preparedFamilies.has(inputs)) {
+          validatedList = requirePreparedFamily(inputs).records.map(record => record.packageResult);
+        } else {
+          if (!Array.isArray(inputs) || inputs.length < 1 || inputs.length > 8) throw dataError("sibling_inputs_invalid", "Sibling packages must be an array of 1 to 8 packages");
+          const captured = inputs.map(input => {
+            const wrapper = isPlainDataRecord(input) && Object.hasOwn(input, "package") ? input : { package: input };
+            return captureContentRecord({ package: dataProperty(wrapper, "package"), packageHash: dataProperty(wrapper, "packageHash") ?? null });
+          });
+          validatedList = await preparation.prepare("packages", captured, activeAbort.signal).catch(cause => { checkGeneration(localGeneration); throw cause; });
         }
+        checkGeneration(localGeneration);
         const loadedHash = String(dataProperty(/** @type {DataRecord} */ (packageHash), "value"));
         if (!validatedList.some((entry) => entry.packageId === packageId && entry.packageHash.value === loadedHash)) throw dataError("sibling_loaded_package_missing", "Sibling packages must include the currently loaded package");
         const loadedSource = /** @type {DataRecord} */ (loadedPackage.source);
@@ -317,7 +380,7 @@ export function createAeroContentRuntime(options = {}) {
     async reload() {
       assertOpen();
       if (!reloadLoader || !sourceSnapshot) throw dataError("reload_unavailable", "No content source is available to reload");
-      return startLoad(reloadLoader, sourceSnapshot, reloadOptions);
+      return startLoad(reloadLoader, sourceSnapshot, reloadOptions, reloadPrepared);
     },
     /** @param {string} variantId @param {{modifierIds?: readonly string[], inputKind?: 'camera' | 'xr'}} [selection] */
     async selectVariant(variantId, selection = {}) {
@@ -429,7 +492,9 @@ export function createAeroContentRuntime(options = {}) {
     },
     destroy() {
       if (destroyed) return;
-      destroyed = true; generation += 1; activeAbort.abort(); clearLoaded(); sourceSnapshot = null; reloadLoader = null; reloadOptions = {}; listeners.clear();
+      destroyed = true; generation += 1; activeAbort.abort(); preparation.destroy();
+      for (const cleanup of [...familyCleanups]) cleanup();
+      clearLoaded(); sourceSnapshot = null; reloadLoader = null; reloadOptions = {}; reloadPrepared = null; listeners.clear();
       snapshot = makeSnapshot("destroyed", Object.freeze({ code: "service_destroyed", message: "Content runtime is destroyed" }));
     }
   };
@@ -455,12 +520,13 @@ export function createAeroContentRuntime(options = {}) {
   return service;
 
   /** @param {(signal: AbortSignal) => Promise<unknown>} loader @param {DataRecord} publicSource @param {RuntimeLoadOptions} loadOptions */
-  async function startLoad(loader, publicSource, loadOptions) {
+  async function startLoad(loader, publicSource, loadOptions, prepared = null) {
     assertOpen();
     activeAbort.abort(); activeAbort = new AbortController(); const localAbort = activeAbort; const localGeneration = ++generation;
     const externalAbort = () => localAbort.abort(); loadOptions.signal?.addEventListener("abort", externalAbort, { once: true });
-    if (loadOptions.signal?.aborted) localAbort.abort();
-    clearLoaded(); reloadLoader = null; reloadOptions = {}; sourceSnapshot = publicSource; snapshot = makeSnapshot("loading", null); notifyAll();
+    prepared?.signal.addEventListener("abort", externalAbort, { once: true });
+    if (loadOptions.signal?.aborted || prepared?.signal.aborted) localAbort.abort();
+    clearLoaded(); reloadLoader = null; reloadOptions = {}; reloadPrepared = null; sourceSnapshot = publicSource; snapshot = makeSnapshot("loading", null); notifyAll();
     try {
       localAbort.signal.throwIfAborted();
       // Direct input keeps its existing synchronous validation capture before waiting.
@@ -469,21 +535,19 @@ export function createAeroContentRuntime(options = {}) {
         await createValidationScheduler(localAbort.signal, runtimeOptions.beforeContentWork).checkpoint();
         checkCurrent(localGeneration, localAbort.signal);
       }
-      const raw = await raceAbort(loader(localAbort.signal), localAbort.signal); checkCurrent(localGeneration, localAbort.signal);
-      if (!isPlainDataRecord(raw)) throw dataError("content_source_invalid", "Content source loader returned an invalid record");
-      const packageValue = raw.package;
-      const packageAudio = audioDeclaration(packageValue);
-      let declarations = Array.isArray(raw.assets) ? raw.assets.map((entry) => enrichAssetHash(entry, packageAudio)) : [];
-      const songSuggestion = presentationSuggestion(packageValue);
-      const suggestedBackground = backgroundFromSuggestion(songSuggestion);
-      if (suggestedBackground?.url && !declarations.some((entry) => isPlainDataRecord(entry) && entry.url === suggestedBackground.url)) declarations.push({ path: pathFromUrl(suggestedBackground.url), kind: "background", url: suggestedBackground.url, hash: suggestedBackground.hash, critical: false });
-      const packageResult = await validateRuntimePackage(packageValue, { declaredPackageHash: raw.packageHash ?? null, supportedRulesetIds: runtimeOptions.supportedRulesetIds, supportedRecipeIds: runtimeOptions.supportedRecipeIds, signal: localAbort.signal, beforeContentWork: runtimeOptions.beforeContentWork });
+      let ready = prepared?.record;
+      if (!ready) {
+        const raw = await raceAbort(loader(localAbort.signal), localAbort.signal); checkCurrent(localGeneration, localAbort.signal);
+        if (raw instanceof Uint8Array) {
+          ready = await preparation.prepare("archive", raw, localAbort.signal);
+        } else {
+          if (!isPlainDataRecord(raw)) throw dataError("content_source_invalid", "Content source loader returned an invalid record");
+          ready = await preparation.prepare("record", captureContentRecord(raw), localAbort.signal);
+        }
+      }
       checkCurrent(localGeneration, localAbort.signal);
-      const nextMusicalVariants = boundMusicalVariants(raw.musicalVariants, packageResult.package, packageResult.packageHash);
-      const loadedAssets = await loadPackageAssets(declarations, { fetch: runtimeOptions.fetch, baseUrl: typeof raw.baseUrl === "string" ? raw.baseUrl : loadOptions.baseUrl, signal: localAbort.signal, timeoutMs: runtimeOptions.timeoutMs, maximumAssetBytes: runtimeOptions.maximumAssetBytes, beforeContentWork: runtimeOptions.beforeContentWork });
-      checkCurrent(localGeneration, localAbort.signal);
-      verifyPackageAudio(packageResult.song, loadedAssets);
-      musicalVariants = nextMusicalVariants;
+      const { packageResult, assets: loadedAssets, songSuggestion } = ready;
+      musicalVariants = ready.musicalVariants;
       loadedPackage = packageResult.package; loadedBeatToTimelineMs = packageResult.beatToTimelineMs; spawnTiming = packageResult.spawnTiming; packageId = packageResult.packageId; packageHash = packageResult.packageHash; contentLineage = publicContentLineage(packageResult.source); assets = loadedAssets;
       variantById = new Map(packageResult.variants.map((variant) => [variant.variantId, variant])); composedVariants.clear();
       selectedVariant = packageResult.variants.find((variant) => variant.mode === "flow") ?? packageResult.variants[0] ?? null;
@@ -493,12 +557,13 @@ export function createAeroContentRuntime(options = {}) {
       backgroundSnapshot = resolveBackground(songSuggestion, loadOptions, loadedAssets);
       reloadLoader = loader;
       reloadOptions = { ...loadOptions, signal: undefined };
+      reloadPrepared = prepared;
       snapshot = makeSnapshot("ready", null); notifyAll();
       return snapshot;
     } catch (cause) {
       if (localGeneration !== generation || localAbort.signal.aborted) throw dataError("operation_aborted", "Content load was cancelled");
       clearLoaded(); const failure = publicError(cause); snapshot = makeSnapshot("error", failure); notifyAll(); throw cause;
-    } finally { loadOptions.signal?.removeEventListener("abort", externalAbort); }
+    } finally { loadOptions.signal?.removeEventListener("abort", externalAbort); prepared?.signal.removeEventListener("abort", externalAbort); }
   }
 
   /** @param {unknown} selection @returns {'camera' | 'xr' | undefined} */
@@ -561,6 +626,13 @@ export function createAeroContentRuntime(options = {}) {
   function notifyAll() { for (const listener of [...listeners]) notify(listener); }
   /** @param {(value: typeof snapshot) => void} listener */
   function notify(listener) { try { listener(snapshot); } catch (error) { try { runtimeOptions.onListenerError?.(error); } catch { /* listener diagnostics cannot break content */ } } }
+  /** @param {object} handle */
+  function requirePreparedFamily(handle) {
+    const family = preparedFamilies.get(handle);
+    if (!family) throw dataError("prepared_family_invalid", "Prepared family belongs to another runtime or was released");
+    if (family.signal.aborted) throw dataError("operation_aborted", "Prepared family was cancelled");
+    return family;
+  }
   function assertOpen() { if (destroyed) throw dataError("service_destroyed", "Content runtime is destroyed"); }
   function assertReady() { assertOpen(); if (!loadedPackage || snapshot.state !== "ready") throw dataError("content_not_ready", "Content is not ready"); }
   /** @param {number} currentGeneration */
@@ -613,16 +685,6 @@ export function createAeroContentRuntime(options = {}) {
   }
 }
 
-/** Clone before retaining so caller mutation never changes a validated sidecar.
- * @param {unknown} value @param {DataRecord} packageRecord @param {Readonly<Record<string, unknown>>} hash
- * @returns {DataRecord | null}
- */
-function boundMusicalVariants(value, packageRecord, hash) {
-  if (value === undefined) return null;
-  const frozen = /** @type {DataRecord} */ (cloneFrozenData(value, runtimePackageDataLimits));
-  validateMusicalVariantPackageBinding(frozen, packageRecord, `sha256:${hash.value}`);
-  return frozen;
-}
 
 /** @typedef {{signal?: AbortSignal, assets?: readonly unknown[], assetHashes?: Readonly<Record<string, unknown>>, packageHash?: unknown, baseUrl?: string, defaultTheme?: unknown, playlistTheme?: unknown, athleteTheme?: unknown, hostTheme?: unknown, defaultBackground?: unknown, playlistBackground?: unknown, athleteBackground?: unknown, hostBackground?: unknown}} RuntimeLoadOptions */
 
@@ -630,6 +692,8 @@ function boundMusicalVariants(value, packageRecord, hash) {
 function normalizeRuntimeConfiguration(value) {
   if (!isPlainDataRecord(value)) throw dataError("runtime_options_invalid", "Runtime options must be a plain data record");
   const fetchValue = dataProperty(value, "fetch");
+  const preparationWorkerFactory = dataProperty(value, "preparationWorkerFactory");
+  if (preparationWorkerFactory !== undefined && typeof preparationWorkerFactory !== "function") throw dataError("runtime_worker_invalid", "Preparation worker factory must be a function");
   const listenerError = dataProperty(value, "onListenerError");
   const beforeContentWork = dataProperty(value, "beforeContentWork");
   if (beforeContentWork !== undefined && typeof beforeContentWork !== "function") throw dataError("content_work_hook_invalid", "Content work callback must be a function");
@@ -640,6 +704,7 @@ function normalizeRuntimeConfiguration(value) {
   const supportedRecipeIds = normalizeOptionalStringArray(dataProperty(value, "supportedRecipeIds"), 16, "runtime_recipes_invalid");
   return Object.freeze({
     fetch: /** @type {typeof globalThis.fetch | undefined} */ (fetchValue),
+    preparationWorkerFactory: /** @type {(() => Worker) | undefined} */ (preparationWorkerFactory),
     onListenerError: /** @type {((error: unknown) => void) | undefined} */ (listenerError),
     beforeContentWork: /** @type {((signal: AbortSignal) => Promise<void> | void) | undefined} */ (beforeContentWork),
     persistenceResolver: normalizePersistenceResolver(resolverValue),
@@ -748,12 +813,6 @@ function stringSet(values) { if (!Array.isArray(values) || values.some((value) =
 function extractExportBytes(value) { if (value instanceof Uint8Array) return Uint8Array.from(value); if (isPlainDataRecord(value) && value.bytes instanceof Uint8Array) return Uint8Array.from(value.bytes); throw dataError("aeropkg_export_invalid", "Persistence export did not provide AEROPKG1 bytes"); }
 /** @param {unknown} packageValue */
 function audioDeclaration(packageValue) { if (!isPlainDataRecord(packageValue) || !isPlainDataRecord(packageValue.song) || !isPlainDataRecord(packageValue.song.audio)) return null; const audio = packageValue.song.audio; return typeof audio.filePath === "string" && typeof audio.contentHash === "string" ? { path: audio.filePath, hash: audio.contentHash } : null; }
-/** @param {unknown} entry @param {{path: string, hash: string} | null} audio */
-function enrichAssetHash(entry, audio) { if (!isPlainDataRecord(entry)) return entry; if (audio && typeof entry.path === "string" && entry.path.toLowerCase() === audio.path.toLowerCase() && !entry.hash) return { ...entry, kind: "audio", hash: audio.hash }; return entry; }
-/** @param {DataRecord} song @param {readonly LoadedAsset[]} loadedAssets */
-function verifyPackageAudio(song, loadedAssets) { if (!isPlainDataRecord(song.audio) || typeof song.audio.filePath !== "string" || typeof song.audio.contentHash !== "string") throw dataError("audio_declaration_missing", "Song package must declare a hashed audio asset"); const path = normalizeAssetPath(song.audio.filePath); const expected = song.audio.contentHash; const asset = loadedAssets.find((entry) => entry.path.toLowerCase() === path.toLowerCase()); if (!asset || `sha256:${asset.hash}` !== expected || asset.status !== "ready") throw dataError("audio_declaration_mismatch", "Verified audio does not match the song declaration"); }
-/** @param {unknown} packageValue */
-function presentationSuggestion(packageValue) { if (!isPlainDataRecord(packageValue)) return null; return isPlainDataRecord(packageValue.presentationSuggestion) ? packageValue.presentationSuggestion : null; }
 /** @param {DataRecord | null} suggestion */
 function backgroundFromSuggestion(suggestion) { if (!suggestion) return null; if (isBackgroundSuggestion(suggestion.background)) return suggestion.background; if (isBackgroundSuggestion(suggestion)) return suggestion; return null; }
 /** @param {DataRecord | null} suggestion @param {RuntimeLoadOptions} options */
