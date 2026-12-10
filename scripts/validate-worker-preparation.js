@@ -235,6 +235,165 @@ try {
   assert.ok(camera.variantId);
   checks++;
 
+  // Encoded family v1: immutable text reaches the actual normal worker, then
+  // uses the same validators and owned-handle lifecycle as the object API.
+  {
+    const encodedWrappers = wrappers.map((wrapper, index) => ({ package: copy(wrapper.package),
+      packageHash: musicalVariants.chartBindings[index].packageHash, musicalVariants: copy(musicalVariants) }));
+    const originalText = JSON.stringify(encodedWrappers);
+    const sharedAssets = [{ path: "song.ogg", bytes: audio.slice(), hash: hash(audio) }];
+    const baseUrl = "https://encoded-family.invalid/";
+    let capturedMessages = 0;
+    const adapterStart = adapters.length;
+    const encodedOwner = runtime({}, { beforePost(message) {
+      if (message.kind !== "prepare") return;
+      capturedMessages++;
+      assert.equal(message.operation, "encoded-family");
+      assert.equal(message.payload.jsonText, originalText, "post receives the exact original primitive string");
+      assert.deepEqual(Object.keys(message.payload).sort(), ["assets", "baseUrl", "jsonText"]);
+      assert.equal(message.payload.baseUrl, baseUrl);
+      assert.equal(typeof message.payload.jsonText, "string");
+      assert.equal(Object.hasOwn(message.payload, "package"), false, "no parsed package or sidecar graph crosses from the host");
+      assert.deepEqual(message.payload.assets[0].bytes, audio);
+      assert.equal(message.payload.assets[0].hash, hash(audio));
+      assert.equal(message.payload.assets[0].path, "song.ogg");
+    } });
+    let callerText = originalText;
+    const before = count();
+    const pending = encodedOwner.prepareEncodedPackageFamily(callerText, { assets: sharedAssets, baseUrl });
+    callerText = "[null]";
+    sharedAssets[0].bytes.fill(0);
+    sharedAssets[0].path = "mutated.ogg";
+    sharedAssets[0].hash = `sha256:${"f".repeat(64)}`;
+    const encodedFamily = await bounded(pending);
+    assert.equal(callerText, "[null]");
+    assert.equal(capturedMessages, 1);
+    assert.equal(count() - before, 1);
+    assert.deepEqual(encodedOwner.getSnapshot().state, "idle", "preparation does not activate content");
+    frozen(encodedFamily);
+    assert.deepEqual(Object.keys(encodedFamily), [], "same empty opaque owned handle");
+    const reply = adapters.slice(adapterStart).flatMap(adapter => adapter.received).find(message => message.kind === "result" && message.ok);
+    assert.ok(reply);
+    const returnedAudio = reply.result.map(record => record.assets.find(asset => asset.path === "song.ogg").bytes);
+    assert.equal(returnedAudio[0], returnedAudio[1], "inherited audio remains shared across prepared members");
+    assert.notEqual(returnedAudio[0].buffer, sharedAssets[0].bytes.buffer);
+    assert.equal(sharedAssets[0].bytes.byteLength, audio.byteLength, "caller audio is not detached");
+    assert.deepEqual(sharedAssets[0].bytes, new Uint8Array(audio.length), "immediate caller byte mutation is isolated");
+
+    const objectOwner = runtime();
+    const objectFamily = await bounded(objectOwner.preparePackageFamily(copy(encodedWrappers), { assets: [{ path: "song.ogg", bytes: audio, hash: hash(audio) }], baseUrl }));
+    const reuseCount = count();
+    for (const id of [easyId, normalId]) {
+      const encodedSnapshot = await encodedOwner.loadPreparedPackage(encodedFamily, id);
+      const objectSnapshot = await objectOwner.loadPreparedPackage(objectFamily, id);
+      assert.deepEqual(json(encodedSnapshot), json(objectSnapshot), "object/encoded activation, package/chart/audio hashes and events agree");
+      frozen(encodedSnapshot);
+      assert.deepEqual(json(encodedOwner.getMusicalVariants()), json(objectOwner.getMusicalVariants()));
+      frozen(encodedOwner.getMusicalVariants());
+      const ownedRead = await encodedOwner.readAsset("song.ogg");
+      assert.deepEqual(ownedRead, audio);
+      ownedRead.fill(0);
+      assert.deepEqual(await encodedOwner.readAsset("song.ogg"), audio);
+      await encodedOwner.loadSiblingPackages(encodedFamily);
+      await objectOwner.loadSiblingPackages(objectFamily);
+      assert.deepEqual(json(encodedOwner.getSnapshot().siblingCharts), json(objectOwner.getSnapshot().siblingCharts));
+      const otherDifficulty = id === easyId ? "Normal" : "Easy";
+      assert.deepEqual(json(await encodedOwner.getSiblingChartEvents(otherDifficulty)), json(await objectOwner.getSiblingChartEvents(otherDifficulty)));
+    }
+    await encodedOwner.reload();
+    assert.equal(count(), reuseCount, "activation, siblings and reload reuse normal owned validation");
+    assert.deepEqual(await encodedOwner.readAsset("song.ogg"), audio);
+    const refused = async (action, code) => assert.rejects(async () => bounded(Promise.resolve().then(action)),
+      error => code ? error.code === code : error instanceof Error && !error.message.includes("worker regression did not settle"));
+    await refused(() => objectOwner.loadPreparedPackage(encodedFamily, easyId));
+    await refused(() => encodedOwner.loadPreparedPackage(copy(encodedFamily), easyId));
+    await encodedOwner.loadSiblingPackages(encodedFamily);
+    const retainedSnapshot = encodedOwner.getSnapshot();
+    encodedOwner.releasePreparedPackageFamily(encodedFamily);
+    assert.equal(encodedOwner.getSnapshot(), retainedSnapshot, "release leaves activated content and held siblings intact");
+    assert.deepEqual(await encodedOwner.readAsset("song.ogg"), audio);
+    await refused(() => encodedOwner.loadPreparedPackage(encodedFamily, easyId));
+    await refused(() => encodedOwner.loadSiblingPackages(encodedFamily));
+    objectOwner.releasePreparedPackageFamily(objectFamily);
+
+    const invalidOwner = runtime();
+    const assets = [{ path: "song.ogg", bytes: audio, hash: hash(audio) }];
+    for (const overrides of [{ packageHash: musicalVariants.chartBindings[0].packageHash }, { assetHashes: {} }]) {
+      const sent = count();
+      await refused(() => invalidOwner.prepareEncodedPackageFamily(originalText, { assets, ...overrides }), "encoded_family_options_invalid");
+      assert.equal(count(), sent);
+    }
+    for (const location of ["bytes", "hash", "array-index"]) {
+      let getterCalls = 0;
+      const hostileAssets = [{ path: "song.ogg", bytes: audio, hash: hash(audio) }];
+      Object.defineProperty(location === "array-index" ? hostileAssets : hostileAssets[0], location === "array-index" ? "0" : location,
+        { enumerable: true, get() { getterCalls++; throw new Error("asset accessor must never run"); } });
+      const sent = count();
+      await refused(() => invalidOwner.prepareEncodedPackageFamily(originalText, { assets: hostileAssets }), "asset_invalid");
+      assert.equal(getterCalls, 0);
+      assert.equal(count(), sent, "asset getter refusal precedes transport");
+    }
+    const bufferOwner = runtime();
+    const callerBuffer = audio.slice().buffer;
+    const bufferPending = bufferOwner.prepareEncodedPackageFamily(JSON.stringify([encodedWrappers[0]]), { assets: [{ path: "song.ogg", bytes: callerBuffer, hash: hash(audio) }] });
+    new Uint8Array(callerBuffer).fill(0);
+    const bufferFamily = await bounded(bufferPending);
+    await bufferOwner.loadPreparedPackage(bufferFamily, easyId);
+    assert.deepEqual(await bufferOwner.readAsset("song.ogg"), audio, "ArrayBuffer bytes are captured before the first await too");
+    assert.equal(callerBuffer.byteLength, audio.byteLength);
+    bufferOwner.releasePreparedPackageFamily(bufferFamily);
+    for (const invalidText of [undefined, null, 3, {}, new String(originalText), new Uint8Array([91, 93]), "", " ".repeat(64 * 1024 * 1024 + 1)]) {
+      const sent = count();
+      await refused(() => invalidOwner.prepareEncodedPackageFamily(invalidText, { assets }), "encoded_family_invalid");
+      assert.equal(count(), sent, "invalid primitive inputs fail before worker submission");
+    }
+    await refused(() => invalidOwner.prepareEncodedPackageFamily("[{", { assets }), "encoded_family_json_invalid");
+    for (const decoded of [null, {}, [], Array(9).fill(encodedWrappers[0]), [null], [[]], [{}], [encodedWrappers[0].package]]) {
+      await refused(() => invalidOwner.prepareEncodedPackageFamily(JSON.stringify(decoded), { assets }), "encoded_family_invalid");
+    }
+    await refused(() => invalidOwner.prepareEncodedPackageFamily(JSON.stringify([encodedWrappers[0], encodedWrappers[0]]), { assets }), "prepared_family_duplicate");
+    const badPackageHash = copy(encodedWrappers); badPackageHash[0].packageHash = `sha256:${"f".repeat(64)}`;
+    await refused(() => invalidOwner.prepareEncodedPackageFamily(JSON.stringify(badPackageHash), { assets }), "package_hash_mismatch");
+    const badChart = copy(encodedWrappers); badChart[0].package.charts[0].beats[0].start += 1;
+    delete badChart[0].packageHash; // Exercise normal chart validation, not only the declared package SHA.
+    await refused(() => invalidOwner.prepareEncodedPackageFamily(JSON.stringify(badChart), { assets }));
+    const badAnnotation = copy(encodedWrappers); badAnnotation[0].musicalVariants.chartBindings[0].packageHash = `sha256:${"f".repeat(64)}`;
+    await refused(() => invalidOwner.prepareEncodedPackageFamily(JSON.stringify(badAnnotation), { assets }));
+    const badAudio = audio.slice(); badAudio[0] ^= 1;
+    await refused(() => invalidOwner.prepareEncodedPackageFamily(originalText, { assets: [{ path: "song.ogg", bytes: badAudio, hash: hash(audio) }] }), "asset_hash_mismatch");
+    assert.equal(invalidOwner.getSnapshot().state, "idle", "refused preparation publishes no content");
+
+    const preAborted = new AbortController(); preAborted.abort();
+    const sent = count();
+    await refused(() => invalidOwner.prepareEncodedPackageFamily(originalText, { assets, signal: preAborted.signal }), "operation_aborted");
+    assert.equal(count(), sent);
+    const gate = deferred(); const entered = deferred();
+    const heldOwner = runtime({ beforeContentWork: () => { entered.resolve(); return gate.promise; } });
+    const controller = new AbortController();
+    const heldPending = heldOwner.prepareEncodedPackageFamily(originalText, { assets, signal: controller.signal });
+    const heldRejection = refused(() => heldPending, "operation_aborted");
+    try {
+      await bounded(entered.promise); controller.abort(); await heldRejection;
+    } finally { gate.resolve(); }
+    assert.equal(heldOwner.getSnapshot().state, "idle");
+
+    const arrived = deferred(); const control = { hold: true, arrived: arrived.resolve };
+    const lateOwner = runtime({}, control);
+    const lateController = new AbortController();
+    const latePending = lateOwner.prepareEncodedPackageFamily(originalText, { assets, signal: lateController.signal });
+    const lateRejection = refused(() => latePending, "operation_aborted");
+    await bounded(arrived.promise); lateController.abort(); await lateRejection;
+    control.hold = false;
+    for (const adapter of adapters) adapter.flush();
+    const staleController = new AbortController();
+    const staleFamily = await bounded(lateOwner.prepareEncodedPackageFamily(originalText, { assets, signal: staleController.signal }));
+    staleController.abort();
+    await refused(() => lateOwner.loadPreparedPackage(staleFamily, easyId));
+    await refused(() => lateOwner.loadSiblingPackages(staleFamily));
+    assert.equal(lateOwner.getSnapshot().state, "idle", "late replies and stale handles cannot activate content");
+    checks++;
+  }
+
   // Shared caller audio remains one verified owned copy across the genuine
   // worker family result, without detaching or borrowing the caller's buffer.
   const sharedInputs = copy(wrappers);

@@ -22,13 +22,62 @@ export function captureContentRecord(raw) {
   return { package: packageValue, packageHash, assets, musicalVariants, baseUrl: raw.baseUrl };
 }
 
+/** Capture only immutable text and small asset inputs, never package objects.
+ * @param {unknown} jsonText @param {unknown} assets @param {unknown} baseUrl
+ */
+export function captureEncodedFamilyInput(jsonText, assets = [], baseUrl = undefined) {
+  if (typeof jsonText !== "string" || !jsonText.length || jsonText.length > 64 * 1024 * 1024) throw dataError("encoded_family_invalid", "Encoded family must be a nonempty JSON string of at most 64Mi code units");
+  if (!Array.isArray(assets) || Object.getPrototypeOf(assets) !== Array.prototype) throw dataError("assets_invalid", "Assets must be an ordinary dense array");
+  const length = Object.getOwnPropertyDescriptor(assets, "length")?.value;
+  if (!Number.isSafeInteger(length) || length > 2048 || Reflect.ownKeys(assets).length !== length + 1) throw dataError("assets_invalid", "Assets must be a bounded dense data array");
+  const captured = [], byteCopies = new WeakMap();
+  for (let index = 0; index < length; index++) {
+    const descriptor = Object.getOwnPropertyDescriptor(assets, String(index));
+    if (!descriptor?.enumerable || !("value" in descriptor) || !isPlainDataRecord(descriptor.value)) throw dataError("asset_invalid", "Expected an own data asset descriptor");
+    const entry = descriptor.value, metadata = Object.create(null);
+    let bytes;
+    for (const key of Reflect.ownKeys(entry)) {
+      const value = Object.getOwnPropertyDescriptor(entry, key).value;
+      if (key === "bytes") bytes = value;
+      else metadata[key] = value;
+    }
+    const result = { ...cloneFrozenData(metadata) };
+    if (bytes != null) {
+      let copy = byteCopies.get(bytes);
+      if (!copy) {
+        if (ArrayBuffer.isView(bytes) && Object.getPrototypeOf(bytes) === Uint8Array.prototype) copy = new Uint8Array(bytes);
+        else if (Object.getPrototypeOf(bytes) === ArrayBuffer.prototype) {
+          // Brand-check with the intrinsic before passing a caller object to a
+          // native constructor; never consult caller getters or species.
+          Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength").get.call(bytes);
+          copy = new Uint8Array(new Uint8Array(bytes));
+        } else throw dataError("asset_bytes_invalid", "Encoded family assets require ordinary Uint8Array or ArrayBuffer bytes");
+        byteCopies.set(bytes, copy);
+      }
+      result.bytes = copy;
+    }
+    captured.push(result);
+  }
+  return { jsonText, assets: captured, baseUrl };
+}
+
 /** Same normal validators as the runtime; this pure work can run in a worker.
- * @param {'record'|'archive'|'family'|'packages'} operation
+ * @param {'record'|'archive'|'family'|'encoded-family'|'packages'} operation
  * @param {unknown} payload
  * @param {Parameters<typeof validateRuntimePackage>[1] & Parameters<typeof loadPackageAssets>[1]} [options]
  */
 export async function prepareContent(operation, payload, options = {}) {
   options.signal?.throwIfAborted();
+  if (operation === "encoded-family") {
+    const encoded = /** @type {{jsonText: string, assets: unknown[], baseUrl?: string}} */ (payload);
+    let inputs;
+    try { inputs = JSON.parse(encoded.jsonText); }
+    catch { throw dataError("encoded_family_json_invalid", "Encoded family is not valid JSON"); }
+    options.signal?.throwIfAborted();
+    if (!Array.isArray(inputs) || inputs.length < 1 || inputs.length > 8 || inputs.some(entry => !isPlainDataRecord(entry) || !Object.hasOwn(entry, "package"))) throw dataError("encoded_family_invalid", "Encoded family must contain 1 to 8 normal package wrappers");
+    return prepareContent("family", inputs.map(entry => ({ package: entry.package, packageHash: entry.packageHash ?? null,
+      musicalVariants: entry.musicalVariants, assets: entry.assets ?? encoded.assets, baseUrl: encoded.baseUrl })), options);
+  }
   if (operation === "packages") {
     const results = [];
     for (const raw of /** @type {Record<string, unknown>[]} */ (payload)) {

@@ -3,7 +3,7 @@ import { prepareContent } from "./content-preparation-core.js";
 import { freezePreparedData, hydratePreparedPackage } from "./package-content.js";
 import { dataError } from "./runtime-data.js";
 
-/** @typedef {"record" | "archive" | "family" | "packages"} PreparationOperation */
+/** @typedef {"record" | "archive" | "family" | "encoded-family" | "packages"} PreparationOperation */
 /** @typedef {{preparationWorkerFactory?: () => Worker, fetch?: typeof globalThis.fetch, beforeContentWork?: (signal: AbortSignal) => Promise<void> | void, supportedRulesetIds?: readonly string[], supportedRecipeIds?: readonly string[], timeoutMs?: number, maximumAssetBytes?: number}} PreparationOptions */
 
 /** Runtime-private preparation owner. Browser failures never fall back to host work.
@@ -62,7 +62,7 @@ export function createContentPreparation(options = {}) {
           for (const item of result) packages.push(await hydratePreparedPackage(item, { signal: workSignal, beforeContentWork: options.beforeContentWork }));
           return Object.freeze(packages);
         }
-        const records = operation === "family" ? result : [result];
+        const records = operation === "family" || operation === "encoded-family" ? result : [result];
         for (const record of records) record.packageResult = await hydratePreparedPackage(record.packageResult, { signal: workSignal, beforeContentWork: options.beforeContentWork });
         return await freezePreparedData(result, { signal: workSignal, beforeContentWork: options.beforeContentWork });
       } finally {

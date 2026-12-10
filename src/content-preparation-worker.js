@@ -80,7 +80,7 @@ self.onmessage = async ({ data }) => {
     };
     const transported = data.operation === "packages"
       ? /** @type {Parameters<typeof serializePreparedPackage>[0][]} */ (result).map(serializePreparedPackage)
-      : data.operation === "family" ? /** @type {Parameters<typeof transportRecord>[0][]} */ (result).map(transportRecord) : transportRecord(/** @type {Parameters<typeof transportRecord>[0]} */ (result));
+      : data.operation === "family" || data.operation === "encoded-family" ? /** @type {Parameters<typeof transportRecord>[0][]} */ (result).map(transportRecord) : transportRecord(/** @type {Parameters<typeof transportRecord>[0]} */ (result));
     self.postMessage({ kind: "result", ok: true, result: transported }, [...transfers]);
   } catch (error) {
     self.postMessage({ kind: "result", ok: false, error: errorData(error) });

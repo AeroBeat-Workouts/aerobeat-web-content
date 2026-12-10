@@ -10,7 +10,7 @@ import {
 import { normalizeAssetPath, publicAssetSnapshots } from "./assets.js";
 import { composeRuntimeVariant, validateRuntimePackage } from "./package-content.js";
 import { createContentPreparation } from "./content-preparation.js";
-import { boundMusicalVariants, captureContentRecord } from "./content-preparation-core.js";
+import { boundMusicalVariants, captureContentRecord, captureEncodedFamilyInput } from "./content-preparation-core.js";
 import { canonicalJson, cloneFrozenData, compareCodePoints, createValidationScheduler, dataError, dataProperty, diagnosticString, isPlainDataRecord, runtimePackageDataLimits } from "./runtime-data.js";
 
 /** @typedef {ReturnType<typeof createAeroContentRuntime>} AeroContentRuntime */
@@ -136,6 +136,37 @@ export function createAeroContentRuntime(options = {}) {
         // capture turn. This uses the same host-task budget as normal validation.
         await captureScheduler.checkpoint();
         const records = await preparation.prepare("family", captured, controller.signal);
+        assertOpen();
+        controller.signal.throwIfAborted();
+        if (new Set(records.map(record => record.packageResult.packageId)).size !== records.length) throw dataError("prepared_family_duplicate", "Prepared package IDs must be unique");
+        const handle = Object.freeze({});
+        preparedFamilies.set(handle, { records, signal: controller.signal, cleanup });
+        return handle;
+      } catch (cause) {
+        const aborted = controller.signal.aborted;
+        cleanup();
+        if (aborted) throw dataError("operation_aborted", "Content preparation was cancelled");
+        throw cause;
+      }
+    },
+    /** Prepare immutable JSON wrappers without walking caller package objects.
+     * Worker parsing feeds the same complete normal family validation.
+     * @param {string} jsonText @param {RuntimeLoadOptions} [loadOptions]
+     */
+    async prepareEncodedPackageFamily(jsonText, loadOptions = {}) {
+      assertOpen();
+      const normalized = normalizeLoadOptions(loadOptions);
+      if (normalized.packageHash !== undefined || normalized.assetHashes !== undefined) throw dataError("encoded_family_options_invalid", "Declare package hashes in the encoded wrappers and asset hashes in their descriptors");
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      const cleanup = () => { normalized.signal?.removeEventListener("abort", abort); controller.abort(); familyCleanups.delete(cleanup); };
+      normalized.signal?.addEventListener("abort", abort, { once: true });
+      if (normalized.signal?.aborted) abort();
+      familyCleanups.add(cleanup);
+      try {
+        controller.signal.throwIfAborted();
+        const captured = captureEncodedFamilyInput(jsonText, normalized.assets ?? [], normalized.baseUrl);
+        const records = await preparation.prepare("encoded-family", captured, controller.signal);
         assertOpen();
         controller.signal.throwIfAborted();
         if (new Set(records.map(record => record.packageResult.packageId)).size !== records.length) throw dataError("prepared_family_duplicate", "Prepared package IDs must be unique");
