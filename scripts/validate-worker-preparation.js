@@ -104,6 +104,48 @@ try {
   }
   assert.equal(getterCalls, 0); checks++;
 
+  // Each plain-record descriptor is captured once, never read as a property.
+  // Both traversal modes still count primitive values and reject unsafe shapes.
+  const descriptorReads = new Map();
+  const observedRecord = new Proxy({ zero: -0, finite: 4, text: "data", child: { boolean: true } }, {
+    get() { throw new Error("capture must not invoke property reads"); },
+    getOwnPropertyDescriptor(target, key) {
+      descriptorReads.set(key, (descriptorReads.get(key) ?? 0) + 1);
+      return Reflect.getOwnPropertyDescriptor(target, key);
+    }
+  });
+  for (const scheduled of [false, true]) {
+    descriptorReads.clear();
+    const result = scheduled ? await createValidationScheduler().run(cloneFrozenDataSteps(observedRecord)) : cloneFrozenData(observedRecord);
+    assert.equal(Object.is(result.zero, -0), false);
+    assert.equal(result.child.boolean, true); frozen(result);
+    assert.deepEqual([...descriptorReads.values()], [1, 1, 1, 1], "no second descriptor enumeration/read pass");
+  }
+  const arrayAccessor = [];
+  Object.defineProperty(arrayAccessor, "0", { enumerable: true, get() { getterCalls++; return 1; } });
+  const symbolRecord = { [Symbol("hidden")]: 1 };
+  const symbolArray = []; symbolArray[Symbol("hidden")] = 1;
+  const customArray = []; Object.setPrototypeOf(customArray, null);
+  const errorOrder = { cycle }; Object.defineProperty(errorOrder, "bad", { enumerable: true, get() { getterCalls++; return 1; } });
+  for (const [value, limits, code] of [
+    [symbolRecord, {}, "data_record_invalid"], [symbolArray, {}, "data_array_invalid"],
+    [customArray, {}, "data_array_invalid"], [arrayAccessor, {}, "data_array_invalid"],
+    [errorOrder, {}, "data_record_invalid"], // Reject whole-record accessor before descending into cycle.
+    [[1, 2, 3], { maximumItems: 3 }, "data_too_large"],
+    [{ scalar: 1 }, { maximumDepth: 0 }, "data_too_deep"],
+    [["long"], { maximumStringLength: 2 }, "string_too_large"],
+    [[undefined], {}, "data_type_invalid"], [[NaN], {}, "number_invalid"]
+  ]) {
+    assert.throws(() => cloneFrozenData(value, limits), error => error.code === code);
+    await assert.rejects(createValidationScheduler().run(cloneFrozenDataSteps(value, limits)), error => error.code === code);
+  }
+  const protoKey = JSON.parse('{"__proto__":{"retained":true},"constructor":1}');
+  const protoCopy = cloneFrozenData(protoKey);
+  assert.equal(Object.getPrototypeOf(protoCopy), null);
+  assert.equal(protoCopy.__proto__.retained, true);
+  assert.equal(protoCopy.constructor, 1);
+  assert.equal(getterCalls, 0); checks++;
+
   // Genuine queued host task must run after atomic snapshot but before the next
   // native worker clone. No fake clock, timer threshold or replacement worker.
   const largeSource = { ...source, colorNotes: Array.from({ length: 512 }, (_, sourceIndex) => ({ cell: 11, hand: "left", start: 2 + sourceIndex * 4, sourceIndex, direction: 2, angleOffset: 0 })) };

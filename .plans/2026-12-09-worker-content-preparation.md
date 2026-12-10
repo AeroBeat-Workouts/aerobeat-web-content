@@ -2,7 +2,47 @@
 
 Approved by C4 December9 22:49, Root Bead `aerobeat-web-assembly-fz8cg.21`. Source owner: SDK coder child2e under Lead467. Parent owns Root binding, supplier intake, builds and physical acceptance. Current pin196a0dc lives in this repository's existing clean `.mixed-engine-content` worktree, branch `review/mixed-engine-cues`; canonical main471902d is older and remains untouched. Active near-hand plan is complete and its input-context behavior must remain intact.
 
-## Current decision — r7 SDK correction ready for Parent intake
+## Current approved slice — R8 strict capture hot loop (Root `.24`)
+
+C4 approved December10 04:03 after both unchanged R8 Quests. Parent owns already-created/claimed `aerobeat-web-assembly-fz8cg.24`, Root ledger/pin/staging/build and physical acceptance. SDK baseline1114b584/tree68ec201b; current branch stays unchanged. SDK source/tests/README/this plan only. Root A841's frozen-snapshot acquisition/decode work is independent. No Root files, snapshots/dependencies, worker ABI, transport format, trust marker, public API, hardware/cloud/browser changes.
+
+### Current result and handoff
+
+The bounded correction passes source checks. Object/array nodes retain traversal frames; primitive children use the same value/type/depth/item/string checks directly. Ordinary records enumerate once, check each descriptor once before descending and retain only its data value in a compact array. Normal transport, full worker validation, atomic caller record snapshot and strict result freezing are unchanged. No per-scalar safety check is omitted.
+
+`node --check src/runtime-data.js` and worker regression syntax PASS. `node scripts/validate-worker-preparation.js` PASS **47 groups/35 genuine Node workers** (all prior46 retained). Added one focused group verifies one descriptor read per record property, no property/getter invocation, both traversal modes, primitive bounds, negative-zero normalization, symbol/custom-array/accessor/sparse/cycle refusal ordering and safe own __proto__/constructor data. The existing actual five-member512-note family still verifies before-first-wait caller mutation isolation and a real host task before normal worker submission. `npm run check` PASS all4 static gates. `npm run test:unit` PASS runtime, siblings, near-hand, musical sidecar and genuine public authoring transport annotationv1–v4, including47/35 again. `git diff --check` PASS. No test weakened, no additional audit or timing gate.
+
+Same-host strict-helper diagnostic (not a valid authored package, just five package-shaped graphs with three2000-beat charts each; two warmups then seven samples): baseline1114 median105.530ms, final compact-value candidate64.311ms. The slower native-descriptor-map candidate124.954ms was discarded. These are local loop measurements only, not a claimed improvement to the actual Quests or a50ms PASS. Native input serialization, result materialization, atomic capture remainder, GC and cooperative owned-result freezing remain. Parent must measure the combined candidate on both Quests. Only four owned SDK files change: runtime-data, existing worker regression, README and this plan. Parent owns `.24` ledger and all later Root intake/build/device work. All SDK validation processes have exited; no further Node imports are needed for this slice.
+
+### Diagnosis before implementation
+
+**Observed:** Q2/Q3 main gaps412.6/306.1ms. Strict capture239.534/170.702ms inclusive; Q3 cloneSteps158.839ms. Next executor/postMessage106.910ms self/66.422ms inclusive; native result127.225/66.896ms. Worker canonical/evidence CPU is on the worker, not this main capture. These are Parent-provided actual R8 results, not new acceptance.
+
+**Expected/path:** existing preparePackageFamily captures every caller package/sidecar completely, then passes its private result through the ordinary prepare message. Descriptor/prototype/hash/private-evidence checks, cancellation, frozen replies and original caller snapshots must remain intact. Source path: content-runtime118+ → captureContentRecord → cloneFrozenData → cloneFrozenDataSteps(false) → content-preparation40–58 → owned result freeze/hydration.
+
+**Cause:** the previous flat walk removed recursive delegation but still allocates/pushes/pops a traversal frame for every primitive. Records also enumerate/check every descriptor through isPlainDataRecord, enumerate again, then read every descriptor again. The measured cloneSteps stack still executes this redundant main-thread work. Native graph serialization/materialization is a separate measured cost; GC is secondary. Prior flattening therefore did not eliminate capture cost, and a checkpoint cannot preempt an atomic walk or native postMessage.
+
+**Alternatives/unknowns:** moving the caller walk across waits would break the source comment at runtime-data64–74 and the existing immediate-mutation regression in validate-worker-preparation. Splitting the one family message changes the private worker ABI; not approved. No evidence justifies blaming audio, IDB or worker hashing for this main CPU. Host benchmark savings and actual Quest savings are unknown; native clone/delivery is not fixed by a JavaScript-loop optimization.
+
+**Minimal reproduction/verification:** normal five-member512-note family already in the real worker regression; strict helper over its package graphs exercises the same loop. Preserve all existing46 groups and normal gates. Add focused descriptor-read/caller-getter and value-count/depth/alias/refusal parity checks. Compare host capture timings on the same synthetic package-shaped input before/after as a diagnostic only, without a new timing threshold or physical PASS.
+
+**Measured implementation refinement:** the first local candidate used native Object.getOwnPropertyDescriptors to cache descriptors. The identical five-graph/three-chart/2000-beat strict-helper diagnostic was slower: baseline median105.530ms versus candidate124.954ms (seven measured samples after two warmups). This is host diagnostic data, not physical acceptance. The native descriptor-map allocation appears to outweigh saved reads; retain one descriptor read per property but store only checked values in a compact array, avoiding that native map. No checks or tests are weakened.
+
+**Correction:** keep one strict atomic/cooperative traversal. Handle primitive children directly without stack frames; cache/check each ordinary record's descriptors once before traversing them, preserving getter rejection and error ordering. Arrays keep their exact dense/prototype/descriptor checks. Keep the existing post-capture checkpoint, normal messages, worker validation and frozen hydration unchanged. This is the bounded hot-loop option, not a claim of fully off-main capture.
+
+```text
+Problem: R8 atomic capture still stalls the main thread.
+Observed symptom:239.534/170.702ms capture and separate106.910/66.422ms native handoff.
+Root cause: remaining per-scalar frame allocation and duplicate record descriptor walks; native clone is separate.
+Evidence: exact mapped R8 source and current shared strict iterator.
+Failed approaches: prior flattening/checkpoint removed recursion but retained these operations and atomic native work.
+Corrective action: direct primitive capture and one checked descriptor snapshot per record; no contract weakening.
+Verification test: focused strict parity/descriptor regression, existing46 real-worker groups, normal SDK unit/static/diff; diagnostic benchmark only.
+Related files/components: runtime-data; existing worker regression; README/this plan.
+Remaining uncertainty: native serialization/result/atomic residual and actual both-Quest frame behavior.
+```
+
+## Historical result — r7 SDK correction ready for Parent intake
 
 December10: the focused SDK correction and source checks pass. Atomic caller snapshots now use one flat descriptor-safe traversal without recursive generator delegation or per-value suspension. The existing scheduler separates an elapsed family-capture turn from native worker submission. Fresh private JSON data retains cooperative traversal. No normal admission check, public primitive/protocol, marker/hash bypass, dynamic sidecar or browser fallback was added or removed.
 

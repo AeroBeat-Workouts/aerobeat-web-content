@@ -82,29 +82,43 @@ export function* cloneFrozenDataSteps(value, limits = {}, cooperative = true) {
   const maximumItems = limits.maximumItems ?? 100_000;
   const maximumStringLength = limits.maximumStringLength ?? 1_000_000;
   const seen = new Set();
-  /** @typedef {{value: unknown, depth: number, parent: Record<string, unknown>, key: string, keys: (string | symbol)[] | null, index: number, result: Record<string, unknown> | null, array: boolean}} CaptureFrame */
+  /** @typedef {{value: unknown, depth: number, parent: Record<string, unknown>, key: string, keys: (string | symbol)[] | null, values: unknown[] | null, index: number, result: Record<string, unknown> | null, array: boolean}} CaptureFrame */
   /** @type {Record<string, unknown>} */
   const holder = {};
   /** @param {unknown} current @param {number} depth @param {Record<string, unknown>} parent @param {string} key @returns {CaptureFrame} */
-  const frame = (current, depth, parent, key) => ({ value: current, depth, parent, key, keys: null, index: 0, result: null, array: false });
+  const frame = (current, depth, parent, key) => ({ value: current, depth, parent, key, keys: null, values: null, index: 0, result: null, array: false });
   const stack = [frame(value, 0, holder, "value")];
   let items = 0;
+  /** Every value, including direct primitive children, consumes the same limits.
+   * @param {unknown} current @param {number} depth
+   */
+  const checkedValue = (current, depth) => {
+    items += 1;
+    if (items > maximumItems) throw dataError("data_too_large", "Content data exceeds the item limit");
+    if (depth > maximumDepth) throw dataError("data_too_deep", "Content data exceeds the nesting limit");
+    if (current === null || typeof current === "boolean") return current;
+    if (typeof current === "string") {
+      if (current.length > maximumStringLength) throw dataError("string_too_large", "Content string exceeds the length limit");
+      return current;
+    }
+    if (typeof current === "number") {
+      if (!Number.isFinite(current)) throw dataError("number_invalid", "Content numbers must be finite");
+      return current === 0 ? 0 : current;
+    }
+    if (typeof current !== "object") throw dataError("data_type_invalid", "Content data must be JSON-like");
+    return current;
+  };
   // One traversal for both modes. No recursive generators/delegation or per-value
   // suspension allocation when an atomic caller snapshot must finish before await.
   while (stack.length) {
     const entry = stack[stack.length - 1], current = entry.value;
     if (entry.keys === null) {
       if (cooperative) yield;
-      items += 1;
-      if (items > maximumItems) throw dataError("data_too_large", "Content data exceeds the item limit");
-      if (entry.depth > maximumDepth) throw dataError("data_too_deep", "Content data exceeds the nesting limit");
-      if (current === null || typeof current === "boolean" || typeof current === "string" || typeof current === "number") {
-        if (typeof current === "string" && current.length > maximumStringLength) throw dataError("string_too_large", "Content string exceeds the length limit");
-        if (typeof current === "number" && !Number.isFinite(current)) throw dataError("number_invalid", "Content numbers must be finite");
-        entry.parent[entry.key] = Object.is(current, -0) ? 0 : current;
+      const checked = checkedValue(current, entry.depth);
+      if (current === null || typeof current !== "object") {
+        entry.parent[entry.key] = checked;
         stack.pop(); continue;
       }
-      if (typeof current !== "object") throw dataError("data_type_invalid", "Content data must be JSON-like");
       if (seen.has(current)) throw dataError("data_cycle", "Content data must not contain cycles");
       seen.add(current);
       entry.array = Array.isArray(current);
@@ -115,8 +129,18 @@ export function* cloneFrozenDataSteps(value, limits = {}, cooperative = true) {
         entry.keys = keys; // Includes length; consume only the numeric entries below.
         entry.result = [];
       } else {
-        if (!isPlainDataRecord(current)) throw dataError("data_record_invalid", "Content records must be plain enumerable data");
+        const prototype = Object.getPrototypeOf(current);
+        if (prototype !== Object.prototype && prototype !== null) throw dataError("data_record_invalid", "Content records must be plain enumerable data");
+        // Check the whole record before descending, preserving refusal order.
+        // Retain checked values, not a native map of allocated descriptors.
         entry.keys = Reflect.ownKeys(current);
+        entry.values = [];
+        for (const key of entry.keys) {
+          if (typeof key !== "string") throw dataError("data_record_invalid", "Content records must be plain enumerable data");
+          const descriptor = Object.getOwnPropertyDescriptor(current, key);
+          if (!descriptor || !descriptor.enumerable || !("value" in descriptor)) throw dataError("data_record_invalid", "Content records must be plain enumerable data");
+          entry.values.push(descriptor.value);
+        }
         entry.result = Object.create(null);
       }
     }
@@ -125,14 +149,23 @@ export function* cloneFrozenDataSteps(value, limits = {}, cooperative = true) {
       entry.parent[entry.key] = Object.freeze(entry.result);
       seen.delete(current); stack.pop(); continue;
     }
-    const key = entry.array ? String(entry.index) : entry.keys[entry.index];
-    entry.index += 1;
+    const index = entry.index++;
+    const key = entry.array ? String(index) : entry.keys[index];
     if (typeof key !== "string") throw dataError("data_key_invalid", "Content keys must be strings");
-    const descriptor = Object.getOwnPropertyDescriptor(current, key);
-    if (!descriptor || !descriptor.enumerable || !("value" in descriptor)) {
-      throw dataError(entry.array ? "data_array_invalid" : "data_descriptor_invalid", "Content entries must be enumerable data properties");
+    let child;
+    if (entry.array) {
+      const descriptor = Object.getOwnPropertyDescriptor(current, key);
+      if (!descriptor || !descriptor.enumerable || !("value" in descriptor)) throw dataError("data_array_invalid", "Content entries must be enumerable data properties");
+      child = descriptor.value;
+    } else {
+      child = entry.values[index];
     }
-    stack.push(frame(descriptor.value, entry.depth + 1, entry.result, key));
+    if (child === null || typeof child !== "object") {
+      if (cooperative) yield;
+      entry.result[key] = checkedValue(child, entry.depth + 1);
+    } else {
+      stack.push(frame(child, entry.depth + 1, entry.result, key));
+    }
   }
   return holder.value;
 }
