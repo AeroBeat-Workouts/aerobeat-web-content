@@ -1,19 +1,28 @@
 // @ts-check
 import { prepareContent } from "./content-preparation-core.js";
 import { serializePreparedPackage } from "./package-content.js";
+import { configureWorkerValidationScheduling } from "./runtime-data.js";
+import { sendPreparedGraph } from "./content-preparation-wire.js";
 
-let nextId = 0;
+configureWorkerValidationScheduling();
+
+let nextId = 0, rpcWaitMs = 0, rpcWaitingAt = 0;
 /** @type {Map<number, {resolve:(value:unknown)=>void,reject:(error:unknown)=>void}>} */
 const requests = new Map();
 
 /** Host functions remain host-owned; only data and asset bytes cross transport.
  * @param {string} kind @param {Record<string,unknown>} data @param {AbortSignal | null} [signal]
- * @returns {Promise<unknown>}
+ * @param {ArrayBuffer[]} [transfers] @returns {Promise<unknown>}
  */
-function rpc(kind, data, signal) {
+function rpc(kind, data, signal, transfers = []) {
   const id = ++nextId;
   return new Promise((resolve, reject) => {
-    const cleanup = () => { requests.delete(id); signal?.removeEventListener("abort", abort); };
+    if (!requests.size) rpcWaitingAt = performance.now();
+    const cleanup = () => {
+      requests.delete(id);
+      if (!requests.size) rpcWaitMs += performance.now() - rpcWaitingAt;
+      signal?.removeEventListener("abort", abort);
+    };
     const abort = () => {
       cleanup();
       self.postMessage({ kind: "fetch-cancel", id });
@@ -25,7 +34,7 @@ function rpc(kind, data, signal) {
     });
     signal?.addEventListener("abort", abort, { once: true });
     if (signal?.aborted) { abort(); return; }
-    self.postMessage({ kind, id, ...data });
+    self.postMessage({ kind, id, ...data }, transfers);
   });
 }
 
@@ -57,7 +66,7 @@ function hostError(data) {
 }
 
 self.onmessage = async ({ data }) => {
-  if (data?.kind === "fetch-result" || data?.kind === "checkpoint-result") {
+  if (data?.kind === "fetch-result" || data?.kind === "checkpoint-result" || data?.kind === "result-chunk-result") {
     const request = requests.get(data.id);
     if (!request) return;
     if (data.ok) request.resolve(data.response);
@@ -66,22 +75,29 @@ self.onmessage = async ({ data }) => {
   }
   if (data?.kind !== "prepare") return;
   try {
+    // Do not turn every validator checkpoint into a host round trip. Exclude
+    // time waiting on permission from the next 32ms active-work interval.
+    const workClock = () => performance.now() - rpcWaitMs - (requests.size ? performance.now() - rpcWaitingAt : 0);
+    let permissionAt = -Infinity;
+    const beforeContentWork = data.options?.hostWorkHook ? async () => {
+      if (workClock() - permissionAt < 32) return;
+      await rpc("checkpoint", {});
+      permissionAt = workClock();
+    } : undefined;
+    await beforeContentWork?.();
     const result = await prepareContent(data.operation, data.payload, { ...data.options,
-      fetch: hostFetch, beforeContentWork: data.options?.hostWorkHook ? () => rpc("checkpoint", {}) : undefined
+      fetch: hostFetch, beforeContentWork
     });
-    /** @type {Set<ArrayBuffer>} */
-    const transfers = new Set();
     /** @param {{assets: readonly import('./assets.js').LoadedAsset[], packageResult: Parameters<typeof serializePreparedPackage>[0]}} record */
-    const transportRecord = record => {
-      for (const asset of record.assets) {
-        if (asset.bytes?.buffer instanceof ArrayBuffer) transfers.add(asset.bytes.buffer);
-      }
-      return { ...record, packageResult: serializePreparedPackage(record.packageResult) };
-    };
+    const transportRecord = record => ({ ...record, packageResult: serializePreparedPackage(record.packageResult) });
     const transported = data.operation === "packages"
       ? /** @type {Parameters<typeof serializePreparedPackage>[0][]} */ (result).map(serializePreparedPackage)
       : data.operation === "family" || data.operation === "encoded-family" ? /** @type {Parameters<typeof transportRecord>[0][]} */ (result).map(transportRecord) : transportRecord(/** @type {Parameters<typeof transportRecord>[0]} */ (result));
-    self.postMessage({ kind: "result", ok: true, result: transported }, [...transfers]);
+    const root = await sendPreparedGraph(transported, async (operations, transfers) => {
+      await beforeContentWork?.();
+      await rpc("result-chunk", { operations }, undefined, transfers);
+    });
+    self.postMessage({ kind: "result", ok: true, root });
   } catch (error) {
     self.postMessage({ kind: "result", ok: false, error: errorData(error) });
   }

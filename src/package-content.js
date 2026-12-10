@@ -276,11 +276,17 @@ export async function freezePreparedData(value, options = {}) {
   const seen = new WeakSet();
   /** @param {unknown} current @returns {Generator<void, void, unknown>} */
   function* freeze(current) {
-    yield;
     if (!current || typeof current !== "object" || seen.has(current) || Object.isFrozen(current)
       || ArrayBuffer.isView(current) || current instanceof ArrayBuffer) return;
+    yield;
     seen.add(current);
-    for (const child of Object.values(current)) yield* freeze(child);
+    let visited = 0;
+    for (const child of Object.values(current)) {
+      if (++visited % 64 === 0) yield;
+      // Primitive values need no freezing or nested generator frame. Still
+      // checkpoint flat primitive/repeated-reference arrays in bounded groups.
+      if (child && typeof child === "object") yield* freeze(child);
+    }
     Object.freeze(current);
   }
   await createValidationScheduler(options.signal, options.beforeContentWork).run(freeze(value));

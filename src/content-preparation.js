@@ -2,6 +2,7 @@
 import { prepareContent } from "./content-preparation-core.js";
 import { freezePreparedData, hydratePreparedPackage } from "./package-content.js";
 import { dataError } from "./runtime-data.js";
+import { createPreparedGraphReceiver } from "./content-preparation-wire.js";
 
 /** @typedef {"record" | "archive" | "family" | "encoded-family" | "packages"} PreparationOperation */
 /** @typedef {{preparationWorkerFactory?: () => Worker, fetch?: typeof globalThis.fetch, beforeContentWork?: (signal: AbortSignal) => Promise<void> | void, supportedRulesetIds?: readonly string[], supportedRecipeIds?: readonly string[], timeoutMs?: number, maximumAssetBytes?: number}} PreparationOptions */
@@ -36,6 +37,7 @@ export function createContentPreparation(options = {}) {
         worker = options.preparationWorkerFactory ? options.preparationWorkerFactory()
           : new Worker(new URL("./content-preparation-worker.js", import.meta.url), { type: "module", name: "aerobeat-content-preparation" });
         const target = worker;
+        const receiver = createPreparedGraphReceiver(workSignal, options.beforeContentWork);
         /** @type {Promise<unknown>} Worker data is private transport, not public admission. */
         const pending = new Promise((resolve, reject) => {
           target.onerror = event => { event.preventDefault?.(); reject(dataError(event.error?.code ?? "content_worker_failed", event.message || "Content preparation worker failed")); };
@@ -46,14 +48,33 @@ export function createContentPreparation(options = {}) {
               fetches.get(data.id)?.abort();
             } else if (data?.kind === "fetch" || data?.kind === "checkpoint") {
               void hostRequest(data, target, workSignal, fetches).catch(error => reject(error));
+            } else if (data?.kind === "result-chunk") {
+              void receiver.accept(data.operations).then(() => {
+                workSignal.throwIfAborted();
+                target.postMessage({ kind: "result-chunk-result", id: data.id, ok: true });
+              }).catch(reject);
             } else if (data?.kind === "result") {
-              if (data.ok) resolve(data.result);
-              else reject(preparationError(data.error));
+              if (!data.ok) reject(preparationError(data.error));
+              else void (async () => {
+                // Entry may have begun after the last chunk acknowledgement.
+                if (options.beforeContentWork) await waitForPreparation(Promise.resolve().then(() => options.beforeContentWork?.(workSignal)), workSignal);
+                workSignal.throwIfAborted();
+                resolve(receiver.finish(data.root));
+              })().catch(reject);
             }
           };
           const { supportedRulesetIds, supportedRecipeIds, timeoutMs, maximumAssetBytes } = options;
-          // Input already captured by the owning runtime; never transfer caller buffers.
-          target.postMessage({ kind: "prepare", operation, payload, options: { supportedRulesetIds, supportedRecipeIds, timeoutMs, maximumAssetBytes, hostWorkHook: Boolean(options.beforeContentWork) } });
+          // Encoded-family bytes are fresh private copies captured before the
+          // first await, not retained reload inputs. Transfer those copies only;
+          // never detach caller buffers or change the existing object path.
+          /** @type {Set<ArrayBuffer>} */
+          const transfers = new Set();
+          if (operation === "encoded-family") {
+            for (const asset of /** @type {{assets: {bytes?: Uint8Array}[]}} */ (payload).assets) {
+              if (asset.bytes?.buffer instanceof ArrayBuffer) transfers.add(asset.bytes.buffer);
+            }
+          }
+          target.postMessage({ kind: "prepare", operation, payload, options: { supportedRulesetIds, supportedRecipeIds, timeoutMs, maximumAssetBytes, hostWorkHook: Boolean(options.beforeContentWork) } }, [...transfers]);
         });
         const result = await waitForPreparation(pending, workSignal);
         workSignal.throwIfAborted();

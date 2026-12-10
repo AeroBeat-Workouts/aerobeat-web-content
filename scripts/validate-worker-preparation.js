@@ -7,6 +7,7 @@ import { Worker } from "node:worker_threads";
 import { canonicalJson, prefixedSha256, convertDifficulty, deriveBeatSaberSpawnTiming, exportConvertedPackages } from "@aerobeat/web-content-authoring";
 import { createAeroContentRuntime } from "../src/index.js";
 import { cloneFrozenData, cloneFrozenDataSteps, createValidationScheduler } from "../src/runtime-data.js";
+import { createPreparedGraphReceiver } from "../src/content-preparation-wire.js";
 
 const audio = new TextEncoder().encode("worker preparation synthetic audio");
 const hash = bytes => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
@@ -41,16 +42,41 @@ function workerAdapter(control = {}) {
     import(${JSON.stringify(workerUrl)}).then(() => { for (const data of waiting) self.onmessage({ data }); });`;
   const node = new Worker(bootstrap, { eval: true });
   const listeners = new Map();
+  // Observe the actual streamed wire with the production incremental receiver,
+  // not a second test codec. Raw messages remain untouched in received.
+  const diagnosticController = new AbortController();
+  const diagnosticReceiver = createPreparedGraphReceiver(diagnosticController.signal);
+  let reconstruction = Promise.resolve(), chunkCount = 0;
   const adapter = {
-    sent: [], received: [], held: [], terminated: false, onmessage: null, onerror: null,
+    sent: [], received: [], results: [], held: [], terminated: false, onmessage: null, onerror: null,
     postMessage(message, transfer) { control.beforePost?.(message); this.sent.push(message); node.postMessage(message, transfer); },
     addEventListener(type, listener) { const set = listeners.get(type) ?? new Set(); set.add(listener); listeners.set(type, set); },
     removeEventListener(type, listener) { listeners.get(type)?.delete(listener); },
-    terminate() { this.terminated = true; return node.terminate(); },
-    deliver(type, event) { this[`on${type}`]?.(event); for (const listener of listeners.get(type) ?? []) listener(event); },
+    terminate() { this.terminated = true; diagnosticController.abort(); return node.terminate(); },
+    deliver(type, event) {
+      const dispatch = () => { this[`on${type}`]?.(event); for (const listener of listeners.get(type) ?? []) listener(event); };
+      if (type === "message" && event.data?.kind === "result-chunk") {
+        reconstruction = reconstruction.then(() => diagnosticReceiver.accept(event.data.operations)).catch(error => {
+          if (!this.terminated) this.deliver("error", { error, message: error.message, preventDefault() {} });
+        });
+      }
+      if (type === "message" && event.data?.kind === "result" && event.data.ok) {
+        void reconstruction.then(() => {
+          if (!this.terminated) this.results.push({ ...event.data, result: diagnosticReceiver.finish(event.data.root) });
+          dispatch();
+        }).catch(error => { if (!this.terminated) this.deliver("error", { error, message: error.message, preventDefault() {} }); });
+      } else dispatch();
+    },
     flush() { for (const event of this.held.splice(0)) this.deliver("message", event); }
   };
-  node.on("message", data => { adapter.received.push(data); const event = { data }; if (control.hold && data?.kind === "result") { adapter.held.push(event); control.arrived?.(); } else adapter.deliver("message", event); });
+  node.on("message", data => {
+    adapter.received.push(data);
+    const event = { data };
+    if (data?.kind === "result-chunk") chunkCount++;
+    if ((control.hold && data?.kind === "result") || (data?.kind === "result-chunk" && control.holdChunk && chunkCount >= control.holdChunk)) {
+      adapter.held.push(event); control.arrived?.();
+    } else adapter.deliver("message", event);
+  });
   node.on("error", error => adapter.deliver("error", { error, message: error.message, preventDefault() {} }));
   adapters.push(adapter);
   return adapter;
@@ -171,6 +197,90 @@ try {
     interleaved.releasePreparedPackageFamily(familyHandle);
     checks++;
   } finally { channel.port1.close(); channel.port2.close(); }
+
+  // R10: the normal five-member/512-note result crosses bounded flat chunks,
+  // then the actual incremental receiver restores owned aliases and semantics.
+  large[0].package.song.songName = wrappers[0].package.song.songName;
+  const largeAnnotations = { ...copy(musicalVariants), durationMs: large[0].package.song.durationSec * 1000,
+    chartBindings: await Promise.all(large.map(async wrapper => ({ packageId: wrapper.package.packageId,
+      packageHash: await prefixedSha256(canonicalJson(wrapper.package)), chartIds: wrapper.package.charts.map(chart => chart.chartId).sort() }))) };
+  largeAnnotations.chartBindings.sort((left, right) => left.packageId < right.packageId ? -1 : left.packageId > right.packageId ? 1 : 0);
+  for (const wrapper of large) wrapper.musicalVariants = largeAnnotations;
+  const start = adapters.length;
+  const streamed = runtime();
+  const streamFamily = await bounded(streamed.preparePackageFamily(large));
+  const transport = adapters[start];
+  const chunks = transport.received.filter(message => message.kind === "result-chunk");
+  assert.ok(chunks.length > 1, "large normal preparation uses multiple bounded parts");
+  for (const chunk of chunks) {
+    assert.ok(chunk.operations.length > 0 && chunk.operations.length <= 4096, "bounded flat operation count");
+    const characters = chunk.operations.reduce((total, operation) => total + operation.reduce((sum, item) => sum +
+      (typeof item === "string" ? item.length : Array.isArray(item) && typeof item[1] === "string" ? item[1].length : 0), 0), 0);
+    assert.ok(characters <= 64 * 1024, "bounded UTF-16 metadata; audio backing stores transfer separately");
+    for (const operation of chunk.operations) for (const value of operation.slice(1)) {
+      assert.ok(value === null || typeof value !== "object" || value instanceof ArrayBuffer ||
+        (Array.isArray(value) && value.length === 2 && typeof value[0] === "boolean" && (value[1] === null || typeof value[1] !== "object")), "wire contains flat references, not nested package graphs");
+    }
+    assert.ok(transport.sent.some(message => message.kind === "result-chunk-result" && message.id === chunk.id && message.ok));
+  }
+  const final = transport.received.find(message => message.kind === "result" && message.ok);
+  assert.ok(final);
+  assert.deepEqual(Object.keys(final).sort(), ["kind", "ok", "root"], "terminal success carries only a root reference, never the full graph");
+  assert.equal(final.root.length, 2);
+  assert.equal(final.root[0], true);
+  assert.equal(typeof final.root[1], "number");
+  const records = transport.results[0].result;
+  for (const record of records) {
+    assert.equal(record.assets[0].bytes, records[0].assets[0].bytes, "one shared transferred audio view across every member");
+    assert.equal(record.assets[0].bytes.buffer, records[0].assets[0].bytes.buffer);
+    assert.equal(record.packageResult.song, record.packageResult.package.song, "song graph alias survives cross-batch references");
+    for (const variant of record.packageResult.variants) assert.equal(variant.chart, record.packageResult.package.charts.find(chart => chart.chartId === variant.chartId));
+    assert.equal(record.packageResult.nearHandExemptionFlags.length, record.packageResult.variants.length, "private choreography occurrence flags remain present");
+  }
+  assert.notEqual(records[0].assets[0].bytes.buffer, audio.buffer);
+  assert.deepEqual(records[0].assets[0].bytes, audio);
+  const inlineOwner = runtime({ preparationWorkerFactory: undefined });
+  const inlineFamily = await bounded(inlineOwner.preparePackageFamily(large));
+  const reuseCount = count();
+  for (const wrapper of large) {
+    const id = wrapper.package.packageId;
+    assert.deepEqual(json(await streamed.loadPreparedPackage(streamFamily, id)), json(await inlineOwner.loadPreparedPackage(inlineFamily, id)));
+    assert.deepEqual(json(streamed.getMusicalVariants()), largeAnnotations);
+    frozen(streamed.getMusicalVariants());
+    assert.deepEqual(await streamed.readAsset("song.ogg"), audio);
+    await streamed.loadSiblingPackages(streamFamily); await inlineOwner.loadSiblingPackages(inlineFamily);
+    assert.deepEqual(json(streamed.getSnapshot().siblingCharts), json(inlineOwner.getSnapshot().siblingCharts));
+  }
+  assert.equal(count(), reuseCount);
+  streamed.releasePreparedPackageFamily(streamFamily); inlineOwner.releasePreparedPackageFamily(inlineFamily);
+  const refused = promise => assert.rejects(() => bounded(promise), error => error.code === "operation_aborted");
+  const arrived = deferred(); const heldControl = { holdChunk: 2, arrived: arrived.resolve };
+  const midstream = runtime({}, heldControl); const abort = new AbortController();
+  const pending = midstream.preparePackageFamily(large, { signal: abort.signal });
+  const rejection = refused(pending);
+  await bounded(arrived.promise);
+  const heldAdapter = adapters.at(-1);
+  assert.equal(heldAdapter.received.filter(message => message.kind === "result-chunk").length, 2, "one unacknowledged chunk blocks further sends");
+  assert.equal(heldAdapter.received.some(message => message.kind === "result" && message.ok), false);
+  abort.abort(); await rejection;
+  heldControl.holdChunk = 0; heldAdapter.flush();
+  assert.equal(midstream.getSnapshot().state, "idle", "late held raw parts cannot publish a family after cancellation");
+  const gate = deferred(); const entered = deferred(); const gateStart = adapters.length;
+  const gated = runtime({ beforeContentWork: () => {
+    if (adapters.slice(gateStart).some(adapter => adapter.received.some(message => message.kind === "result-chunk"))) { entered.resolve(); return gate.promise; }
+  } });
+  const gateAbort = new AbortController();
+  const gatePending = gated.preparePackageFamily(large, { signal: gateAbort.signal });
+  const gateRejection = refused(gatePending);
+  try {
+    await bounded(entered.promise);
+    const gateAdapter = adapters[gateStart];
+    assert.equal(gateAdapter.sent.some(message => message.kind === "result-chunk-result"), false, "actual receiver gate holds first chunk acknowledgement");
+    gateAbort.abort(); await gateRejection;
+  } finally { gate.resolve(); }
+  assert.equal(gated.getSnapshot().state, "idle", "held main reconstruction cancels before gate release");
+  console.log(`Streamed five-member512-note family: ${chunks.length} bounded chunks (caps4096 operations/65536 UTF-16 metadata characters); no timing acceptance claimed.`);
+  checks++;
   }
 
   // Normal worker and inline loads must have exactly the same public content.
@@ -272,7 +382,7 @@ try {
     assert.deepEqual(encodedOwner.getSnapshot().state, "idle", "preparation does not activate content");
     frozen(encodedFamily);
     assert.deepEqual(Object.keys(encodedFamily), [], "same empty opaque owned handle");
-    const reply = adapters.slice(adapterStart).flatMap(adapter => adapter.received).find(message => message.kind === "result" && message.ok);
+    const reply = adapters.slice(adapterStart).flatMap(adapter => adapter.results).find(message => message.kind === "result" && message.ok);
     assert.ok(reply);
     const returnedAudio = reply.result.map(record => record.assets.find(asset => asset.path === "song.ogg").bytes);
     assert.equal(returnedAudio[0], returnedAudio[1], "inherited audio remains shared across prepared members");
@@ -417,7 +527,7 @@ try {
     const containerFamily = await bounded(containerOwner.prepareEncodedPackageFamily(originalText, { assets }));
     assert.equal(posts, 1);
     assert.equal(count() - sent, 1, "one worker request prepares the entire container");
-    const reply = adapters.slice(adapterStart).flatMap(adapter => adapter.received).find(message => message.kind === "result" && message.ok);
+    const reply = adapters.slice(adapterStart).flatMap(adapter => adapter.results).find(message => message.kind === "result" && message.ok);
     assert.ok(reply);
     const returnedAudio = reply.result.map(record => record.assets.find(asset => asset.path === "song.ogg").bytes);
     assert.equal(returnedAudio[0], returnedAudio[1], "container entries share verified options audio despite irrelevant local assets");
@@ -489,7 +599,7 @@ try {
   const sharedFamily = await bounded(sharedOwner.preparePackageFamily(sharedInputs));
   const sharedAdapter = adapters.slice(adapterStart).find(adapter => adapter.sent.some(message => message.kind === "prepare" && message.operation === "family"));
   assert.ok(sharedAdapter);
-  const sharedResult = sharedAdapter.received.find(message => message.kind === "result" && message.ok);
+  const sharedResult = sharedAdapter.results.find(message => message.kind === "result" && message.ok);
   assert.ok(sharedResult);
   const returnedAudio = sharedResult.result.map(record => record.assets.find(asset => asset.path === "song.ogg").bytes);
   assert.equal(returnedAudio.length, 2);

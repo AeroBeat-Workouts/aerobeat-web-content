@@ -186,6 +186,12 @@ function sortValue(value) {
   return value;
 }
 
+// Set only by the SDK worker entry, in its separate module realm. Public/main
+// callers keep the small host budget; no caller option selects worker policy.
+let validationSliceMs = 4;
+/** Dedicated workers can process larger slices without blocking host rendering. */
+export function configureWorkerValidationScheduling() { validationSliceMs = 32; }
+
 /**
  * One budget shared by the walks/phases of an async package validation. Native
  * clone/stringify/hash operations remain atomic; recursive walks yield to host
@@ -196,6 +202,7 @@ function sortValue(value) {
 export function createValidationScheduler(signal, beforeContentWork) {
   if (beforeContentWork !== undefined && typeof beforeContentWork !== "function") throw dataError("content_work_hook_invalid", "Content work callback must be a function");
   const workSignal = signal ?? new AbortController().signal;
+  const sliceMs = validationSliceMs;
   let resumedAt = performance.now();
   const awaitPermission = async () => {
     workSignal.throwIfAborted();
@@ -214,7 +221,7 @@ export function createValidationScheduler(signal, beforeContentWork) {
   const checkpoint = async () => {
     workSignal.throwIfAborted();
     if (beforeContentWork) await awaitPermission();
-    if (performance.now() - resumedAt < 8) return;
+    if (performance.now() - resumedAt < sliceMs) return;
     await new Promise((resolve) => {
       const channel = new MessageChannel();
       channel.port1.onmessage = () => { channel.port1.close(); channel.port2.close(); resolve(undefined); };
@@ -232,7 +239,7 @@ export function createValidationScheduler(signal, beforeContentWork) {
     while (!step.done) {
       if (++count % 64 === 0) {
         signal?.throwIfAborted();
-        if (performance.now() - resumedAt >= 8) await checkpoint();
+        if (performance.now() - resumedAt >= sliceMs) await checkpoint();
       }
       step = steps.next();
     }
