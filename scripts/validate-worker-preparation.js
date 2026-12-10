@@ -7,7 +7,7 @@ import { Worker } from "node:worker_threads";
 import { canonicalJson, prefixedSha256, convertDifficulty, deriveBeatSaberSpawnTiming, exportConvertedPackages } from "@aerobeat/web-content-authoring";
 import { createAeroContentRuntime } from "../src/index.js";
 import { cloneFrozenData, cloneFrozenDataSteps, createValidationScheduler } from "../src/runtime-data.js";
-import { createPreparedGraphReceiver } from "../src/content-preparation-wire.js";
+import { createPreparedGraphReceiver, createPreparationWorkClock, sendPreparedGraph } from "../src/content-preparation-wire.js";
 
 const audio = new TextEncoder().encode("worker preparation synthetic audio");
 const hash = bytes => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
@@ -35,7 +35,17 @@ function workerAdapter(control = {}) {
   const workerUrl = new URL("../src/content-preparation-worker.js", import.meta.url).href;
   const bootstrap = `const { parentPort } = require('node:worker_threads');
     globalThis.self = globalThis;
-    self.postMessage = (message, transfer) => parentPort.postMessage(message, transfer);
+    let exercisedPendingClock = false;
+    self.postMessage = (message, transfer) => {
+      parentPort.postMessage(message, transfer);
+      if (${JSON.stringify(Boolean(control.exercisePendingClock))} && !exercisedPendingClock && message.kind === 'result-chunk') {
+        exercisedPendingClock = true;
+        // Deliberate active transport-shim work with the first ACK held. This
+        // is a clock invariant test, never a performance measurement.
+        const until = performance.now() + 40;
+        while (performance.now() < until) {}
+      }
+    };
     self.addEventListener = (type, listener) => { if (type === 'message') self.onmessage = listener; };
     const waiting = [];
     parentPort.on('message', data => { if (self.onmessage) self.onmessage({ data }); else waiting.push(data); });
@@ -48,8 +58,12 @@ function workerAdapter(control = {}) {
   const diagnosticReceiver = createPreparedGraphReceiver(diagnosticController.signal);
   let reconstruction = Promise.resolve(), chunkCount = 0;
   const adapter = {
-    sent: [], received: [], results: [], held: [], terminated: false, onmessage: null, onerror: null,
-    postMessage(message, transfer) { control.beforePost?.(message); this.sent.push(message); node.postMessage(message, transfer); },
+    sent: [], received: [], results: [], held: [], pendingChunkIds: [], terminated: false, onmessage: null, onerror: null,
+    postMessage(message, transfer) {
+      control.beforePost?.(message);
+      if (message.kind === "result-chunk-result") assert.equal(message.id, this.pendingChunkIds.shift(), "actual Main ACKs whole parts in FIFO order");
+      this.sent.push(message); node.postMessage(message, transfer);
+    },
     addEventListener(type, listener) { const set = listeners.get(type) ?? new Set(); set.add(listener); listeners.set(type, set); },
     removeEventListener(type, listener) { listeners.get(type)?.delete(listener); },
     terminate() { this.terminated = true; diagnosticController.abort(); return node.terminate(); },
@@ -74,10 +88,16 @@ function workerAdapter(control = {}) {
     if (data?.kind === "result-chunk" && adapter.firstChunkAt === undefined) adapter.firstChunkAt = performance.now();
     if (data?.kind === "result" && data.ok) adapter.finalResultAt = performance.now();
     const event = { data };
-    if (data?.kind === "result-chunk") chunkCount++;
+    if (data?.kind === "result-chunk") {
+      chunkCount++;
+      adapter.pendingChunkIds.push(data.id);
+      assert.ok(adapter.pendingChunkIds.length <= 2, "actual Worker never exceeds TWO unacknowledged result parts");
+    }
+    if (data?.kind === "result" && data.ok) assert.equal(adapter.pendingChunkIds.length, 0, "actual Worker drains every ACK before terminal root");
     if ((control.hold && data?.kind === "result") || (data?.kind === "result-chunk" && control.holdChunk && chunkCount >= control.holdChunk)) {
-      adapter.held.push(event); control.arrived?.();
+      adapter.held.push(event); control.arrived?.(chunkCount);
     } else adapter.deliver("message", event);
+    if (data?.kind === "result-chunk") control.onChunk?.(chunkCount);
   });
   node.on("error", error => adapter.deliver("error", { error, message: error.message, preventDefault() {} }));
   adapters.push(adapter);
@@ -108,6 +128,49 @@ async function bounded(promise) {
 }
 
 try {
+  {
+  // Production pump mechanics, not a speed benchmark. Two credits, then wait
+  // for the oldest whole-part ACK; terminal root must drain the last credit too.
+  const acks = [], two = deferred(), three = deferred();
+  let finished = false;
+  const root = sendPreparedGraph(Array.from({ length: 8500 }, (_, index) => index), operations => {
+    assert.ok(operations.length <= 4096);
+    const ack = deferred(); acks.push(ack);
+    if (acks.length === 2) two.resolve();
+    if (acks.length === 3) three.resolve();
+    return ack.promise;
+  });
+  void root.then(() => { finished = true; });
+  await bounded(two.promise);
+  assert.equal(acks.length, 2, "producer uses both credits before awaiting the first ACK");
+  assert.equal(finished, false);
+  acks[0].resolve(); await bounded(three.promise);
+  assert.equal(acks.length, 3);
+  acks[1].resolve(); await Promise.resolve();
+  assert.equal(finished, false, "last unaccepted part prevents final root publication");
+  acks[2].resolve(); assert.deepEqual(await bounded(root), [true, 0]);
+  checks++;
+
+  // The actual Worker uses this clock around explicit waits only. A still
+  // pending ACK does not erase active packing or defer the next32ms permission.
+  let time = 0;
+  const clock = createPreparationWorkClock(() => time), ack = deferred();
+  time = 33; assert.equal(clock.now(), 33, "packing counts while an ACK is outstanding");
+  const blocked = clock.wait(ack.promise);
+  time = 133; assert.equal(clock.now(), 33, "credit-exhausted time is excluded");
+  ack.resolve(); await blocked;
+  time = 134; assert.equal(clock.now(), 34, "active packing resumes after blocked wait");
+  const left = deferred(), right = deferred();
+  const both = [clock.wait(left.promise), clock.wait(right.promise)];
+  time = 144; left.resolve(); await both[0];
+  time = 154; right.resolve(); await both[1];
+  assert.equal(clock.now(), 34, "overlapping host waits count once, not twice");
+  time = 155; assert.equal(clock.now(), 35);
+  const rejected = clock.wait(Promise.reject(new Error("host refusal")));
+  time = 165; await assert.rejects(rejected, /host refusal/);
+  time = 166; assert.equal(clock.now(), 36, "rejected waits restore the active clock too");
+  checks++;
+  }
   {
   // Atomic and scheduled capture share exactly the same descriptor/limit rules.
   const shared = { finite: -0, text: "plain" };
@@ -258,27 +321,41 @@ try {
   assert.equal(count(), reuseCount);
   streamed.releasePreparedPackageFamily(streamFamily); inlineOwner.releasePreparedPackageFamily(inlineFamily);
   const refused = promise => assert.rejects(() => bounded(promise), error => error.code === "operation_aborted");
-  const arrived = deferred(); const heldControl = { holdChunk: 2, arrived: arrived.resolve };
-  const midstream = runtime({}, heldControl); const abort = new AbortController();
+  const arrived = deferred(); const heldControl = { holdChunk: 1, exercisePendingClock: true, arrived: count => { if (count === 2) arrived.resolve(); } };
+  const midstream = runtime({ beforeContentWork: () => {} }, heldControl); const abort = new AbortController();
   const pending = midstream.preparePackageFamily(large, { signal: abort.signal });
   const rejection = refused(pending);
   await bounded(arrived.promise);
   const heldAdapter = adapters.at(-1);
-  assert.equal(heldAdapter.received.filter(message => message.kind === "result-chunk").length, 2, "one unacknowledged chunk blocks further sends");
+  assert.equal(heldAdapter.received.filter(message => message.kind === "result-chunk").length, 2, "both credits fill while the first ACK is held");
+  assert.equal(heldAdapter.sent.some(message => message.kind === "result-chunk-result"), false, "neither held part has been accepted");
+  const firstPart = heldAdapter.received.findIndex(message => message.kind === "result-chunk");
+  assert.ok(heldAdapter.received.slice(firstPart + 1, -1).some(message => message.kind === "checkpoint"),
+    "actual Worker must request32ms permission after active work with first result ACK outstanding");
   assert.equal(heldAdapter.received.some(message => message.kind === "result" && message.ok), false);
   abort.abort(); await rejection;
   heldControl.holdChunk = 0; heldAdapter.flush();
   assert.equal(midstream.getSnapshot().state, "idle", "late held raw parts cannot publish a family after cancellation");
-  const gate = deferred(); const entered = deferred(); const gateStart = adapters.length;
-  const gated = runtime({ beforeContentWork: () => {
-    if (adapters.slice(gateStart).some(adapter => adapter.received.some(message => message.kind === "result-chunk"))) { entered.resolve(); return gate.promise; }
-  } });
+  const gate = deferred(); const entered = deferred(); const twoArrived = deferred(); const gateStart = adapters.length;
+  let mainSignal, receiverGateCalls = 0;
+  const gated = runtime({ beforeContentWork: signal => {
+    // Encoded/atomic capture may have an earlier controller. The last hook
+    // before the real Worker factory runs belongs to preparation itself.
+    if (adapters.length === gateStart) mainSignal = signal;
+    // Worker permission RPCs use child signals. Hold only actual Main decoding,
+    // so both real parts can arrive without conflating two different XR gates.
+    if (signal === mainSignal && adapters.slice(gateStart).some(adapter => adapter.received.some(message => message.kind === "result-chunk"))) {
+      receiverGateCalls++; entered.resolve(); return gate.promise;
+    }
+  } }, { onChunk: count => { if (count === 2) twoArrived.resolve(); } });
   const gateAbort = new AbortController();
   const gatePending = gated.preparePackageFamily(large, { signal: gateAbort.signal });
   const gateRejection = refused(gatePending);
   try {
-    await bounded(entered.promise);
+    await bounded(entered.promise); await bounded(twoArrived.promise);
     const gateAdapter = adapters[gateStart];
+    assert.equal(receiverGateCalls, 1, "one FIFO consumer: second actual part must not enter its gate while first is held");
+    assert.equal(gateAdapter.pendingChunkIds.length, 2);
     assert.equal(gateAdapter.sent.some(message => message.kind === "result-chunk-result"), false, "actual receiver gate holds first chunk acknowledgement");
     gateAbort.abort(); await gateRejection;
   } finally { gate.resolve(); }

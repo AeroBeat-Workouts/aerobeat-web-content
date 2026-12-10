@@ -42,6 +42,9 @@ export function createContentPreparation(options = {}) {
         const pending = new Promise((resolve, reject) => {
           target.onerror = event => { event.preventDefault?.(); reject(dataError(event.error?.code ?? "content_worker_failed", event.message || "Content preparation worker failed")); };
           target.onmessageerror = () => reject(dataError("content_worker_message_invalid", "Content preparation worker response could not be read"));
+          // A second credit may arrive while the first part is yielding at the
+          // host/XR gate. Only this chain mutates the receiver, in delivery order.
+          let reconstruction = Promise.resolve();
           target.onmessage = ({ data }) => {
             if (workSignal.aborted) return;
             if (data?.kind === "fetch-cancel") {
@@ -49,18 +52,21 @@ export function createContentPreparation(options = {}) {
             } else if (data?.kind === "fetch" || data?.kind === "checkpoint") {
               void hostRequest(data, target, workSignal, fetches).catch(error => reject(error));
             } else if (data?.kind === "result-chunk") {
-              void receiver.accept(data.operations).then(() => {
+              reconstruction = reconstruction.then(async () => {
+                workSignal.throwIfAborted();
+                await receiver.accept(data.operations);
                 workSignal.throwIfAborted();
                 target.postMessage({ kind: "result-chunk-result", id: data.id, ok: true });
-              }).catch(reject);
+              });
+              void reconstruction.catch(reject);
             } else if (data?.kind === "result") {
               if (!data.ok) reject(preparationError(data.error));
-              else void (async () => {
+              else void reconstruction.then(async () => {
                 // Entry may have begun after the last chunk acknowledgement.
                 if (options.beforeContentWork) await waitForPreparation(Promise.resolve().then(() => options.beforeContentWork?.(workSignal)), workSignal);
                 workSignal.throwIfAborted();
                 resolve(receiver.finish(data.root));
-              })().catch(reject);
+              }).catch(reject);
             }
           };
           const { supportedRulesetIds, supportedRecipeIds, timeoutMs, maximumAssetBytes } = options;

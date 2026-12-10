@@ -2,11 +2,12 @@
 import { prepareContent } from "./content-preparation-core.js";
 import { serializePreparedPackage } from "./package-content.js";
 import { configureWorkerValidationScheduling } from "./runtime-data.js";
-import { sendPreparedGraph } from "./content-preparation-wire.js";
+import { createPreparationWorkClock, sendPreparedGraph } from "./content-preparation-wire.js";
 
 configureWorkerValidationScheduling();
 
-let nextId = 0, rpcWaitMs = 0, rpcWaitingAt = 0;
+let nextId = 0;
+const workClock = createPreparationWorkClock();
 /** @type {Map<number, {resolve:(value:unknown)=>void,reject:(error:unknown)=>void}>} */
 const requests = new Map();
 
@@ -17,10 +18,8 @@ const requests = new Map();
 function rpc(kind, data, signal, transfers = []) {
   const id = ++nextId;
   return new Promise((resolve, reject) => {
-    if (!requests.size) rpcWaitingAt = performance.now();
     const cleanup = () => {
       requests.delete(id);
-      if (!requests.size) rpcWaitMs += performance.now() - rpcWaitingAt;
       signal?.removeEventListener("abort", abort);
     };
     const abort = () => {
@@ -43,7 +42,7 @@ const hostFetch = async (input, init = {}) => {
   const { signal, ...options } = init;
   // Headers objects are not structured-cloneable as header lists.
   if (options.headers) options.headers = [...new Headers(options.headers).entries()];
-  const response = await rpc("fetch", { url: String(input), options }, signal);
+  const response = await workClock.wait(rpc("fetch", { url: String(input), options }, signal));
   return /** @type {Response} */ (/** @type {unknown} */ ({
     ok: response.ok, status: response.status, url: response.url,
     headers: new Headers(response.headers),
@@ -77,12 +76,11 @@ self.onmessage = async ({ data }) => {
   try {
     // Do not turn every validator checkpoint into a host round trip. Exclude
     // time waiting on permission from the next 32ms active-work interval.
-    const workClock = () => performance.now() - rpcWaitMs - (requests.size ? performance.now() - rpcWaitingAt : 0);
     let permissionAt = -Infinity;
     const beforeContentWork = data.options?.hostWorkHook ? async () => {
-      if (workClock() - permissionAt < 32) return;
-      await rpc("checkpoint", {});
-      permissionAt = workClock();
+      if (workClock.now() - permissionAt < 32) return;
+      await workClock.wait(rpc("checkpoint", {}));
+      permissionAt = workClock.now();
     } : undefined;
     await beforeContentWork?.();
     const result = await prepareContent(data.operation, data.payload, { ...data.options,
@@ -93,10 +91,9 @@ self.onmessage = async ({ data }) => {
     const transported = data.operation === "packages"
       ? /** @type {Parameters<typeof serializePreparedPackage>[0][]} */ (result).map(serializePreparedPackage)
       : data.operation === "family" || data.operation === "encoded-family" ? /** @type {Parameters<typeof transportRecord>[0][]} */ (result).map(transportRecord) : transportRecord(/** @type {Parameters<typeof transportRecord>[0]} */ (result));
-    const root = await sendPreparedGraph(transported, async (operations, transfers) => {
-      await beforeContentWork?.();
-      await rpc("result-chunk", { operations }, undefined, transfers);
-    });
+    const root = await sendPreparedGraph(transported,
+      async (operations, transfers) => { await rpc("result-chunk", { operations }, undefined, transfers); },
+      { beforeSend: beforeContentWork, waitForAcknowledgement: pending => workClock.wait(pending) });
     self.postMessage({ kind: "result", ok: true, root });
   } catch (error) {
     self.postMessage({ kind: "result", ok: false, error: errorData(error) });
