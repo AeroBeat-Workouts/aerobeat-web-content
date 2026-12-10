@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { Worker } from "node:worker_threads";
 import { canonicalJson, prefixedSha256, convertDifficulty, deriveBeatSaberSpawnTiming, exportConvertedPackages } from "@aerobeat/web-content-authoring";
 import { createAeroContentRuntime } from "../src/index.js";
+import { cloneFrozenData, cloneFrozenDataSteps, createValidationScheduler } from "../src/runtime-data.js";
 
 const audio = new TextEncoder().encode("worker preparation synthetic audio");
 const hash = bytes => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
@@ -42,7 +43,7 @@ function workerAdapter(control = {}) {
   const listeners = new Map();
   const adapter = {
     sent: [], received: [], held: [], terminated: false, onmessage: null, onerror: null,
-    postMessage(message, transfer) { this.sent.push(message); node.postMessage(message, transfer); },
+    postMessage(message, transfer) { control.beforePost?.(message); this.sent.push(message); node.postMessage(message, transfer); },
     addEventListener(type, listener) { const set = listeners.get(type) ?? new Set(); set.add(listener); listeners.set(type, set); },
     removeEventListener(type, listener) { listeners.get(type)?.delete(listener); },
     terminate() { this.terminated = true; return node.terminate(); },
@@ -79,6 +80,57 @@ async function bounded(promise) {
 }
 
 try {
+  {
+  // Atomic and scheduled capture share exactly the same descriptor/limit rules.
+  const shared = { finite: -0, text: "plain" };
+  const captureInput = { left: shared, right: shared, array: [null, true, 3] };
+  const captured = cloneFrozenData(captureInput);
+  assert.deepEqual(captured, await createValidationScheduler().run(cloneFrozenDataSteps(captureInput)));
+  assert.notEqual(captured.left, captured.right, "repeated aliases are copied, not mistaken for cycles");
+  frozen(captured);
+  let getterCalls = 0;
+  const accessor = {}; Object.defineProperty(accessor, "bad", { enumerable: true, get() { getterCalls++; return 1; } });
+  const hidden = {}; Object.defineProperty(hidden, "hidden", { value: 1 });
+  const cycle = {}; cycle.self = cycle;
+  const cases = [[accessor, {}, "data_record_invalid"], [hidden, {}, "data_record_invalid"],
+    [Object.create({ inherited: true }), {}, "data_record_invalid"], [new Array(2), {}, "data_array_invalid"],
+    [Object.assign([], { extra: 1 }), {}, "data_array_invalid"], [cycle, {}, "data_cycle"],
+    [{ value: Infinity }, {}, "number_invalid"], [undefined, {}, "data_type_invalid"],
+    [{ x: 1 }, { maximumItems: 1 }, "data_too_large"], [{ x: {} }, { maximumDepth: 0 }, "data_too_deep"],
+    ["long", { maximumStringLength: 2 }, "string_too_large"]];
+  for (const [value, limits, code] of cases) {
+    assert.throws(() => cloneFrozenData(value, limits), error => error.code === code);
+    await assert.rejects(createValidationScheduler().run(cloneFrozenDataSteps(value, limits)), error => error.code === code);
+  }
+  assert.equal(getterCalls, 0); checks++;
+
+  // Genuine queued host task must run after atomic snapshot but before the next
+  // native worker clone. No fake clock, timer threshold or replacement worker.
+  const largeSource = { ...source, colorNotes: Array.from({ length: 512 }, (_, sourceIndex) => ({ cell: 11, hand: "left", start: 2 + sourceIndex * 4, sourceIndex, direction: 2, angleOffset: 0 })) };
+  const large = await Promise.all(["Easy", "Normal", "Hard", "Expert", "ExpertPlus"].map(async difficulty => {
+    const result = await convertDifficulty(largeSource, { ...converterOptions, difficulty, sourceDifficultyPath: `${difficulty}.dat` });
+    return { package: copy(result.package), assets: [{ path: "song.ogg", bytes: audio, hash: hash(audio) }] };
+  }));
+  const channel = new MessageChannel(); let hostTurn = false;
+  channel.port1.onmessage = () => { hostTurn = true; channel.port1.close(); channel.port2.close(); };
+  channel.port2.postMessage(null);
+  const interleaved = runtime({}, { beforePost(message) {
+    if (message.kind === "prepare") assert.equal(hostTurn, true, "host task must interleave before family worker handoff");
+  } });
+  try {
+    const originalName = large[0].package.song.songName;
+    const familyPending = interleaved.preparePackageFamily(large);
+    large[0].package.song.songName = "mutated immediately after prepare returned";
+    const familyHandle = await bounded(familyPending);
+    await interleaved.loadPreparedPackage(familyHandle, large[0].package.packageId);
+    assert.equal(interleaved.getSnapshot().song.songName, originalName, "snapshot still finishes before the first await");
+    assert.deepEqual(await interleaved.readAsset("song.ogg"), audio);
+    assert.ok(audio.byteLength > 0, "handoff must not transfer caller audio");
+    interleaved.releasePreparedPackageFamily(familyHandle);
+    checks++;
+  } finally { channel.port1.close(); channel.port2.close(); }
+  }
+
   // Normal worker and inline loads must have exactly the same public content.
   const inline = runtime({ preparationWorkerFactory: undefined });
   const expected = await inline.loadPackage(copy(wrappers[0]));

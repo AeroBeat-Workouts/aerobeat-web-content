@@ -126,11 +126,15 @@ export function createAeroContentRuntime(options = {}) {
       if (normalized.signal?.aborted) abort();
       familyCleanups.add(cleanup);
       try {
+        const captureScheduler = createValidationScheduler(controller.signal, options.beforeContentWork);
         const captured = inputs.map(input => {
           const wrapper = isPlainDataRecord(input) && Object.hasOwn(input, "package") ? input : { package: input };
           return captureContentRecord({ package: dataProperty(wrapper, "package"), packageHash: dataProperty(wrapper, "packageHash") ?? normalized.packageHash ?? null,
             assets: dataProperty(wrapper, "assets") ?? normalized.assets ?? [], musicalVariants: dataProperty(wrapper, "musicalVariants"), baseUrl: normalized.baseUrl });
         });
+        // Snapshot stays atomic; don't append native clone/handoff to an elapsed
+        // capture turn. This uses the same host-task budget as normal validation.
+        await captureScheduler.checkpoint();
         const records = await preparation.prepare("family", captured, controller.signal);
         assertOpen();
         controller.signal.throwIfAborted();

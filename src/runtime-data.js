@@ -63,7 +63,7 @@ export function diagnosticString(value, key) {
  */
 export function cloneFrozenData(value, limits = {}) {
   // Caller-owned values must be captured completely before any async boundary.
-  const steps = cloneFrozenDataSteps(value, limits);
+  const steps = cloneFrozenDataSteps(value, limits, false);
   let step = steps.next();
   while (!step.done) step = steps.next();
   return step.value;
@@ -74,61 +74,67 @@ export function cloneFrozenData(value, limits = {}) {
  * caller-owned input asynchronously would allow mutation during capture.
  * @param {unknown} value
  * @param {{maximumDepth?: number, maximumItems?: number, maximumStringLength?: number}} [limits]
+ * @param {boolean} [cooperative] Internal atomic capture disables suspension, not checks.
  * @returns {Generator<void, unknown, unknown>}
  */
-export function* cloneFrozenDataSteps(value, limits = {}) {
+export function* cloneFrozenDataSteps(value, limits = {}, cooperative = true) {
   const maximumDepth = limits.maximumDepth ?? 48;
   const maximumItems = limits.maximumItems ?? 100_000;
   const maximumStringLength = limits.maximumStringLength ?? 1_000_000;
   const seen = new Set();
+  /** @typedef {{value: unknown, depth: number, parent: Record<string, unknown>, key: string, keys: (string | symbol)[] | null, index: number, result: Record<string, unknown> | null, array: boolean}} CaptureFrame */
+  /** @type {Record<string, unknown>} */
+  const holder = {};
+  /** @param {unknown} current @param {number} depth @param {Record<string, unknown>} parent @param {string} key @returns {CaptureFrame} */
+  const frame = (current, depth, parent, key) => ({ value: current, depth, parent, key, keys: null, index: 0, result: null, array: false });
+  const stack = [frame(value, 0, holder, "value")];
   let items = 0;
-  return yield* visit(value, 0);
-
-  /** @param {unknown} current @param {number} depth @returns {Generator<void, unknown, unknown>} */
-  function* visit(current, depth) {
-    yield;
-    items += 1;
-    if (items > maximumItems) throw dataError("data_too_large", "Content data exceeds the item limit");
-    if (depth > maximumDepth) throw dataError("data_too_deep", "Content data exceeds the nesting limit");
-    if (current === null || typeof current === "boolean") return current;
-    if (typeof current === "string") {
-      if (current.length > maximumStringLength) throw dataError("string_too_large", "Content string exceeds the length limit");
-      return current;
-    }
-    if (typeof current === "number") {
-      if (!Number.isFinite(current)) throw dataError("number_invalid", "Content numbers must be finite");
-      return Object.is(current, -0) ? 0 : current;
-    }
-    if (typeof current !== "object") throw dataError("data_type_invalid", "Content data must be JSON-like");
-    if (seen.has(current)) throw dataError("data_cycle", "Content data must not contain cycles");
-    seen.add(current);
-    try {
-      if (Array.isArray(current)) {
+  // One traversal for both modes. No recursive generators/delegation or per-value
+  // suspension allocation when an atomic caller snapshot must finish before await.
+  while (stack.length) {
+    const entry = stack[stack.length - 1], current = entry.value;
+    if (entry.keys === null) {
+      if (cooperative) yield;
+      items += 1;
+      if (items > maximumItems) throw dataError("data_too_large", "Content data exceeds the item limit");
+      if (entry.depth > maximumDepth) throw dataError("data_too_deep", "Content data exceeds the nesting limit");
+      if (current === null || typeof current === "boolean" || typeof current === "string" || typeof current === "number") {
+        if (typeof current === "string" && current.length > maximumStringLength) throw dataError("string_too_large", "Content string exceeds the length limit");
+        if (typeof current === "number" && !Number.isFinite(current)) throw dataError("number_invalid", "Content numbers must be finite");
+        entry.parent[entry.key] = Object.is(current, -0) ? 0 : current;
+        stack.pop(); continue;
+      }
+      if (typeof current !== "object") throw dataError("data_type_invalid", "Content data must be JSON-like");
+      if (seen.has(current)) throw dataError("data_cycle", "Content data must not contain cycles");
+      seen.add(current);
+      entry.array = Array.isArray(current);
+      if (entry.array) {
         if (Object.getPrototypeOf(current) !== Array.prototype) throw dataError("data_array_invalid", "Content arrays must use the ordinary Array prototype");
-        const keys = Reflect.ownKeys(current);
-        const lengthDescriptor = Object.getOwnPropertyDescriptor(current, "length");
-        if (!lengthDescriptor || !("value" in lengthDescriptor) || lengthDescriptor.enumerable || keys.length !== current.length + 1) throw dataError("data_array_invalid", "Content arrays must be dense ordinary data arrays");
-        const result = [];
-        for (let index = 0; index < current.length; index += 1) {
-          const descriptor = Object.getOwnPropertyDescriptor(current, String(index));
-          if (!descriptor || !descriptor.enumerable || !("value" in descriptor)) throw dataError("data_array_invalid", "Content array entries must be enumerable data properties");
-          result.push(yield* visit(descriptor.value, depth + 1));
-        }
-        return Object.freeze(result);
+        const keys = Reflect.ownKeys(current), length = Object.getOwnPropertyDescriptor(current, "length");
+        if (!length || !("value" in length) || length.enumerable || keys.length !== length.value + 1) throw dataError("data_array_invalid", "Content arrays must be dense ordinary data arrays");
+        entry.keys = keys; // Includes length; consume only the numeric entries below.
+        entry.result = [];
+      } else {
+        if (!isPlainDataRecord(current)) throw dataError("data_record_invalid", "Content records must be plain enumerable data");
+        entry.keys = Reflect.ownKeys(current);
+        entry.result = Object.create(null);
       }
-      if (!isPlainDataRecord(current)) throw dataError("data_record_invalid", "Content records must be plain enumerable data");
-      const result = Object.create(null);
-      for (const key of Reflect.ownKeys(current)) {
-        if (typeof key !== "string") throw dataError("data_key_invalid", "Content keys must be strings");
-        const descriptor = Object.getOwnPropertyDescriptor(current, key);
-        if (!descriptor || !descriptor.enumerable || !("value" in descriptor)) throw dataError("data_descriptor_invalid", "Content accessors and hidden fields are not allowed");
-        result[key] = yield* visit(descriptor.value, depth + 1);
-      }
-      return Object.freeze(result);
-    } finally {
-      seen.delete(current);
     }
+    const count = entry.keys.length - (entry.array ? 1 : 0);
+    if (entry.index === count) {
+      entry.parent[entry.key] = Object.freeze(entry.result);
+      seen.delete(current); stack.pop(); continue;
+    }
+    const key = entry.array ? String(entry.index) : entry.keys[entry.index];
+    entry.index += 1;
+    if (typeof key !== "string") throw dataError("data_key_invalid", "Content keys must be strings");
+    const descriptor = Object.getOwnPropertyDescriptor(current, key);
+    if (!descriptor || !descriptor.enumerable || !("value" in descriptor)) {
+      throw dataError(entry.array ? "data_array_invalid" : "data_descriptor_invalid", "Content entries must be enumerable data properties");
+    }
+    stack.push(frame(descriptor.value, entry.depth + 1, entry.result, key));
   }
+  return holder.value;
 }
 
 /** @param {unknown} value @returns {string} */
