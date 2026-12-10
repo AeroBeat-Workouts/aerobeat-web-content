@@ -71,6 +71,8 @@ function workerAdapter(control = {}) {
   };
   node.on("message", data => {
     adapter.received.push(data);
+    if (data?.kind === "result-chunk" && adapter.firstChunkAt === undefined) adapter.firstChunkAt = performance.now();
+    if (data?.kind === "result" && data.ok) adapter.finalResultAt = performance.now();
     const event = { data };
     if (data?.kind === "result-chunk") chunkCount++;
     if ((control.hold && data?.kind === "result") || (data?.kind === "result-chunk" && control.holdChunk && chunkCount >= control.holdChunk)) {
@@ -208,7 +210,9 @@ try {
   for (const wrapper of large) wrapper.musicalVariants = largeAnnotations;
   const start = adapters.length;
   const streamed = runtime();
+  const preparationAt = performance.now();
   const streamFamily = await bounded(streamed.preparePackageFamily(large));
+  const preparationMs = performance.now() - preparationAt;
   const transport = adapters[start];
   const chunks = transport.received.filter(message => message.kind === "result-chunk");
   assert.ok(chunks.length > 1, "large normal preparation uses multiple bounded parts");
@@ -280,6 +284,7 @@ try {
   } finally { gate.resolve(); }
   assert.equal(gated.getSnapshot().state, "idle", "held main reconstruction cancels before gate release");
   console.log(`Streamed five-member512-note family: ${chunks.length} bounded chunks (caps4096 operations/65536 UTF-16 metadata characters); no timing acceptance claimed.`);
+  console.log(`Source fixture diagnostic: prepare=${preparationMs.toFixed(3)}ms first-chunk-to-terminal=${(transport.finalResultAt - transport.firstChunkAt).toFixed(3)}ms. Includes normal validation, transport and concurrent production diagnostic reconstruction; NOT Quest evidence or a timing gate.`);
   checks++;
   }
 
