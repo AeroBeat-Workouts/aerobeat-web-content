@@ -263,20 +263,50 @@ export function* canonicalJsonSteps(value) {
 
 /** @param {unknown} value @returns {Generator<void, unknown, unknown>} */
 function* sortValueSteps(value) {
-  yield;
-  if (Array.isArray(value)) {
-    const result = new Array(value.length);
-    for (let index = 0; index < value.length; index += 1) {
-      if (index in value) result[index] = yield* sortValueSteps(value[index]);
+  /** @type {Record<string, unknown>} */
+  const holder = { value: undefined };
+  /** @type {Record<string, unknown> | unknown[]} */
+  let target = holder;
+  /** @type {string | number} */
+  let key = "value";
+  let current = value;
+  /** @type {({ source: unknown[], result: unknown[], keys: null, index: number } | { source: Record<string, unknown>, result: Record<string, unknown>, keys: string[], index: number })[]} */
+  const stack = [];
+  for (;;) {
+    // Exactly one suspension per visited value, including primitive leaves.
+    yield;
+    let sorted = current;
+    if (Array.isArray(current)) {
+      const result = new Array(current.length);
+      stack.push({ source: current, result, keys: null, index: 0 });
+      sorted = result;
+    } else if (isPlainDataRecord(current)) {
+      const result = Object.create(null);
+      stack.push({ source: current, result, keys: Object.keys(current).sort(), index: 0 });
+      sorted = result;
     }
-    return result;
+    if (Array.isArray(target)) target[Number(key)] = sorted;
+    else target[key] = sorted;
+
+    // Only containers need frames; each primitive returns to this same loop.
+    let frame = stack[stack.length - 1];
+    while (frame) {
+      if (frame.keys === null) {
+        while (frame.index < frame.source.length && !(frame.index in frame.source)) frame.index++;
+        if (frame.index < frame.source.length) {
+          key = frame.index++;
+          current = frame.source[key]; target = frame.result;
+          break;
+        }
+      } else if (frame.index < frame.keys.length) {
+        key = frame.keys[frame.index++];
+        current = frame.source[key]; target = frame.result;
+        break;
+      }
+      stack.pop(); frame = stack[stack.length - 1];
+    }
+    if (!frame) return holder.value;
   }
-  if (isPlainDataRecord(value)) {
-    const result = Object.create(null);
-    for (const key of Object.keys(value).sort()) result[key] = yield* sortValueSteps(value[key]);
-    return result;
-  }
-  return value;
 }
 
 /** @param {Uint8Array | string} value @returns {Promise<string>} */

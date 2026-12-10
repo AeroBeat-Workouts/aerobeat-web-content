@@ -1717,13 +1717,30 @@ async function verifyCooperativeValidation(original) {
   large.presentationSuggestion = { rows: Array.from({ length: 12000 }, (_, index) => ({ z: index, a: `row-${index}`, nested: [index, null, true] })) };
   const expectedBytes = canonicalJson(large);
   const expectedHash = await sha256Hex(expectedBytes);
-  const cases = [large, { z: undefined, a: [undefined, -0, null, true, false, "\"\\\n\t😀\ud800"], "10": "ten", "2": "two", "01": "one", "4294967295": "not-index", "4294967294": "index", "__proto__": null }, JSON.parse('{"__proto__":{"safe":true},"constructor":2,"a":1}')];
+  const capturedCanonical = cloneFrozenData({ z: { b: 2, a: "é/e\u0301/😀/\u0000/\"/\\" }, a: [3, 1, 2] });
+  assert.equal(Object.getPrototypeOf(capturedCanonical), null, "parity includes the actual descriptor-safe null-prototype capture");
+  const shared = Object.freeze({ z: "shared", a: Object.freeze([2, 1]) });
+  const aliases = Object.freeze({ z: shared, a: shared, list: Object.freeze([shared, shared]) });
+  const sparse = new Array(6); sparse[0] = 3; sparse[2] = undefined; sparse[4] = 1; Object.freeze(sparse);
+  const omitted = Object.freeze({ z: undefined, fn: () => 0, symbol: Symbol("omit"), array: Object.freeze([undefined, () => 0, Symbol("null"), -0]) });
+  const cases = [large, { z: undefined, a: [undefined, -0, null, true, false, "\"\\\n\t😀\ud800"], "10": "ten", "2": "two", "01": "one", "4294967295": "not-index", "4294967294": "index", "__proto__": null }, JSON.parse('{"__proto__":{"safe":true},"constructor":2,"a":1}'), capturedCanonical, aliases, sparse, omitted];
   for (const value of cases) {
     const oldBytes = canonicalJson(value);
     const newBytes = await createValidationScheduler().run(canonicalJsonSteps(value));
     assert.equal(newBytes, oldBytes, "cooperative sorted-copy serialization is byte-identical to the old synchronous native JSON algorithm");
     assert.equal(await sha256Hex(newBytes), await sha256Hex(oldBytes), "sync/async canonical SHA-256 parity");
   }
+  assert.equal(canonicalJson(sparse), "[3,null,null,null,1,null]", "array order, own undefined and trailing holes retain native omission semantics");
+  assert.equal(1 in sparse, false); assert.equal(5 in sparse, false);
+  assert.equal(aliases.a, aliases.z); assert.equal(aliases.list[0], shared);
+  for (const [value, expectedYields] of [[capturedCanonical, 9], [sparse, 5], [aliases, 23]]) {
+    const walk = canonicalJsonSteps(value);
+    let yielded = 0, step = walk.next();
+    while (!step.done) { yielded++; step = walk.next(); }
+    assert.equal(yielded, expectedYields, "exactly one yield per visited value/alias occurrence, plus the unchanged pre-stringify yield");
+    assert.equal(step.value, canonicalJson(value));
+  }
+  console.log(`Canonical sorted-copy parity passed (${cases.length} exact-byte/SHA-256 cases; 3 exact yield-cadence cases).`);
   let visits = 0, walkDone = false;
   const steps = canonicalJsonSteps(large);
   function* trackedWalk() {
