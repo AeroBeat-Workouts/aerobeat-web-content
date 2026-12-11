@@ -186,6 +186,16 @@ For camera Flow, an ordinary left note in outer column 3 plays with the right ha
 
 Mirror runs first, then camera near-hand, then existing accessibility. Explicit One-handed disables implicit correction and its selected physical hand still wins. XR and Boxing are unchanged. Without an applicable correction, context adds no public identity or provenance. Applicable composition uses the existing unranked/local-only path, with `provenance.playedInputKind: "camera"` bound into composed chart/variant identity. Package and authored chart bytes/hashes are never rewritten. `node scripts/validate-camera-flow-nearhand.js` exercises the actual public authoring converter and runtime selection/caches; it is source-only SDK evidence, not native browser or physical acceptance.
 
+When near-hand mapping changes a group's hand assignment, camera Flow checks
+that group's final layout for a playable swing chain. It keeps the longest chain
+containing the original first note. Each arrow must match both incoming and
+outgoing steps within45°; any-direction notes are wildcards. Different
+hands and beats remain independent. Only incompatible notes in affected groups
+are removed. Stored package/audio bytes and hashes are unchanged; the derived
+map/score hashes and note counts describe the played chart. XR, unaffected
+camera groups and existing mapping exemptions are preserved. Internal filtering
+returns a dropped-note count; no new public snapshot field is added.
+
 Canonical musical-sidecar knee drops use the public `transformMusicalKneeCues(cues, modifierIds)` **before** `composeKneeTimedActions(snapshot, cues)`, so composition hashes the transformed actions. Input cues must already pass the producer's validator. Composition accepts the exact ordinary pairs Flow/`flow_colliders_v1`, Boxing/`boxing_collider_v1` and Boxing/`boxing_collider_vr_v1`; crossed mode/ruleset pairs remain invalid. This is not a new schema or loading path, and legacy `knee_left/right` leg beats are not reinterpreted.
 
 - Default, Seated and speed leave the exact cues unchanged. No beat or `authoredBeat` is invented, even inside BPM stops.

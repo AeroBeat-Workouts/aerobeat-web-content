@@ -2,6 +2,47 @@
 import assert from "node:assert/strict";
 import { canonicalJson, convertDifficulty, deriveBeatSaberSpawnTiming, prefixedSha256, validateAuthoredPackage } from "@aerobeat/web-content-authoring";
 import { composeRuntimeVariant, createAeroContentRuntime, validateRuntimePackage } from "../src/index.js";
+import { filterCameraFlowChains, longestFlowChain } from "../src/flow-chain-filter.js";
+import { transformRuntimeBeats } from "../src/runtime-modifiers.js";
+
+const chainNote = (placement, direction, start = 1, hand = "left", angleOffset = 0) => ({ type: "note", placement, requiresDirection: direction !== 8, ...(direction !== 8 ? { direction } : {}), angleOffset, start, hand });
+for (const [input, hitOrder] of [
+  [[[0, 0], [1, 8]], [0]],
+  [[[0, 0], [4, 0]], [1, 0]],
+  [[[0, 0], [4, 4]], [1, 0]],
+  [[[0, 0], [4, 4], [5, 2], [6, 8]], [3, 2, 1, 0]],
+  [[[0, 4], [8, 6]], [0]]
+]) {
+  const notes = input.map(([cell, direction]) => chainNote(cell, direction));
+  assert.deepEqual(longestFlowChain(notes), hitOrder, "approved eight-direction/45-degree golden");
+  const filtered = filterCameraFlowChains(notes);
+  assert.equal(filtered.droppedNotes, notes.length - hitOrder.length);
+  assert.deepEqual(filtered.beats, notes.filter((_, index) => hitOrder.includes(index)), "retained source order, not hit order");
+}
+assert.deepEqual(longestFlowChain([chainNote(0, 8), chainNote(1, 8), chainNote(0, 8)]), [0, 1, 2], "distinct notes may revisit a cell");
+assert.deepEqual(longestFlowChain([chainNote(0, 8), chainNote(0, 8)]), [0], "zero-delta is not a direction; stable first note survives");
+assert.deepEqual(longestFlowChain([chainNote(0, 0, 1, "left", 45), chainNote(1, 8)]), [1, 0], "native counter-clockwise angle offset changes valid hit order");
+assert.deepEqual(longestFlowChain([chainNote(0, 0, 1, "left", -45), chainNote(1, 8)]), [0, 1], "45-degree boundary includes signed native offset");
+const isolated = [chainNote(0, 0), chainNote(1, 8, 1 + Number.EPSILON), chainNote(1, 8, 1, "right")];
+assert.equal(filterCameraFlowChains(isolated).beats, isolated, "exact beat and hand isolation with original bytes/objects retained");
+
+// Genuine small native excerpts, NOT a synthetic failing-source claim. Source:
+// b769 stored packet compressed SHA256 3e0cbf2530a43ff8626033de2b953efd09e7669e6e72d1680050ce59218cd85b.
+// Native Flow array indices348/349 and977/978; directions use native codes (6=down-left).
+const realPairs = [
+  [chainNote(9, 1, 175.26198), chainNote(0, 4, 175.26198, "right")],
+  [chainNote(10, 7, 461.26198), chainNote(8, 6, 461.26198, "right")]
+];
+for (const pair of realPairs) {
+  const original = structuredClone(pair);
+  const remapped = pair.map((beat) => ({ ...beat, hand: "left" }));
+  assert.equal(filterCameraFlowChains(remapped).droppedNotes, 1, "actual camera remap creates one incompatible demand");
+  assert.deepEqual(transformRuntimeBeats(structuredClone(pair), [], undefined, { cameraFlow: true }), [pair[0]], "actual modifier seam keeps the original first native note");
+  assert.deepEqual(transformRuntimeBeats(structuredClone(pair), []), pair, "XR leaves genuine opposite-hand notes untouched");
+  const exemptCopy = structuredClone(pair);
+  assert.deepEqual(transformRuntimeBeats(exemptCopy, [], undefined, { cameraFlow: true, nearHandExempt: new Set(exemptCopy) }), pair, "full choreography exemption remains unchanged");
+  assert.deepEqual(pair, original);
+}
 
 // Synthetic source, through the actual public authoring converter and content
 // runtime. This is SDK source-boundary evidence, not browser/physical acceptance.
@@ -41,6 +82,15 @@ const at = (start) => runtime.getSnapshot().resolvedEvents.filter((event) => eve
 const authoredAt = (start) => easyPackage.charts.find((chart) => chart.mode === "flow").beats.filter((beat) => beat.start === start);
 assert.equal(camera.provenance.playedInputKind, "camera");
 assert.equal(camera.ranked, false);
+for (const pair of realPairs) assert.deepEqual(at(pair[0].start), [pair[0]], "public camera events drop the incompatible remapped note and retain first unchanged");
+assert.equal(camera.chart.beats.length, base.chart.beats.length - 2, "runtime counts bind the two filtered demands");
+assert.equal(camera.chart.contentHash, await prefixedSha256(canonicalJson({ beats: camera.chart.beats, rulesetId: camera.chart.rulesetId, rulesetVariants: camera.chart.rulesetVariants, notePalette: camera.chart.notePalette })), "map integrity binds filtered notes");
+assert.equal(`sha256:${camera.mapHash.value}`, camera.chart.contentHash);
+const scoreProjection = Object.fromEntries(Object.entries(camera.chart).filter(([key]) => !["notePalette", "contentHash", "rulesetVariants"].includes(key)));
+scoreProjection.schemaId = "aerobeat.chart.flow.v4";
+scoreProjection.schemaVersion = 4;
+const scoringMapHashValue = (await prefixedSha256(canonicalJson(scoreProjection))).slice(7);
+assert.equal(`sha256:${camera.scoreIdentityHash.value}`, await prefixedSha256(canonicalJson({ packageId: validated.packageId, chartId: camera.chartId, rulesetId: camera.rulesetId, recipeId: camera.recipeId, modifiers: [], mapHashValue: scoringMapHashValue, ranked: false })), "score identity binds the filtered scoring projection");
 const extendedCamera = await composeRuntimeVariant(camera, ["no_bombs"], validated.packageId);
 const directCamera = await composeRuntimeVariant(base, ["no_bombs"], validated.packageId, { inputKind: "camera" });
 assert.deepEqual(extendedCamera, directCamera, "extending a camera composite recomposes from the immutable root with inherited context");
@@ -62,6 +112,7 @@ assert.deepEqual(at(2), cameraBeats);
 await runtime.selectVariant(flowId, { inputKind: "xr" });
 assert.equal(runtime.getSnapshot().selectedVariant.variantId, base.variantId);
 assert.equal(at(2)[0].hand, "left");
+for (const pair of realPairs) assert.deepEqual(at(pair[0].start), pair, "XR public events preserve both genuine native notes");
 await runtime.selectVariant(flowId, { inputKind: "camera" });
 assert.equal(runtime.getSnapshot().selectedVariant.variantId, cameraSnapshot.selectedVariant.variantId, "camera cache cannot be poisoned by XR");
 const mirrored = await runtime.selectVariant(flowId, { modifierIds: ["mirror"] });
@@ -80,6 +131,7 @@ for (const hand of ["left", "right"]) {
 await runtime.selectVariant(flowId, { inputKind: "camera" });
 await runtime.loadSiblingPackages([easyPackage, normalPackage]);
 const cameraSibling = await runtime.getSiblingChartEvents("Normal");
+for (const pair of realPairs) assert.deepEqual(cameraSibling.resolvedEvents.filter((event) => event.authoredBeat.start === pair[0].start).map((event) => ({ ...event.authoredBeat })), [pair[0]], "sibling camera composition applies the same genuine correction");
 assert.equal(cameraSibling.resolvedEvents.find((event) => event.authoredBeat.start === 2).authoredBeat.hand, "right");
 runtime.setPlaybackState({ state: "running", positionMs: 0 });
 const frozen = runtime.getSnapshot();
@@ -154,7 +206,9 @@ async function selectedFixture(packageValue) {
   trace.events.push({ start: 16, sourceFamily: "note", result: { action: "emit", reason: "ordinary", beat: structuredClone(duplicate) } });
   // A marked trace at the same time but with a different direction must not exempt.
   trace.events.push({ start: 14, sourceFamily: "note", result: { action: "emit", reason, beat: { ...duplicate, start: 14, direction: 7 } } });
-  flow.beats.push(...swings, duplicate, structuredClone(duplicate));
+  const realNotes = structuredClone(realPairs.flat());
+  for (const beat of realNotes) trace.events.push({ start: beat.start, sourceFamily: "note", result: { action: "emit", reason: "ordinary", beat: structuredClone(beat) } });
+  flow.beats.push(...swings, duplicate, structuredClone(duplicate), ...realNotes);
   flow.beats.sort((a, b) => a.start - b.start);
   flow.contentHash = await prefixedSha256(canonicalJson({ beats: flow.beats, rulesetId: flow.rulesetId, rulesetVariants: flow.rulesetVariants, notePalette: flow.notePalette }));
   trace.contentHash = flow.contentHash;

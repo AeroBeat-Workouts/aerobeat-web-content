@@ -1,6 +1,7 @@
 // @ts-check
 
 import { canonicalJson, compareCodePoints, dataError, isPlainDataRecord } from "./runtime-data.js";
+import { filterCameraFlowChains } from "./flow-chain-filter.js";
 
 /** Runtime selection only: never use this list to admit authored packages. */
 export const runtimeOnlyModifierIds = Object.freeze(["seated", "one_handed_left", "one_handed_right", "mirror", "speed_slow", "speed_fast", "no_bombs"]);
@@ -85,11 +86,12 @@ export function transformRuntimeBeats(beats, modifiers, beatToTimelineMs, contex
   // Physical One-handed always wins. This changes only the hand, never the
   // authored cell, direction or timing. No blanket simultaneous-pair exemption:
   // intentional musical swings are identified by exact retained trace beats.
+  const reassigned = new Set();
   if (context.cameraFlow && !hand) for (const beat of beats) {
     if (beat.type !== "note" || context.nearHandExempt?.has(beat)) continue;
     const column = Number(beat.placement) % 4;
-    if (beat.hand === "left" && column === 3) beat.hand = "right";
-    else if (beat.hand === "right" && column === 0) beat.hand = "left";
+    if (beat.hand === "left" && column === 3) { beat.hand = "right"; reassigned.add(beat); }
+    else if (beat.hand === "right" && column === 0) { beat.hand = "left"; reassigned.add(beat); }
   }
   if (seated || hand) {
     // Upper-body knee cues live outside beats; do not reinterpret old leg beats.
@@ -106,7 +108,10 @@ export function transformRuntimeBeats(beats, modifiers, beatToTimelineMs, contex
       remapTargets(beat, mapCell);
     }
   }
-  if (!hand) return beats;
+  // Filter the final camera hand/cell composition before its runtime chart hashes,
+  // statistics and events are bound. Do not sweep unrelated authored groups or
+  // change the existing physical One-handed pipeline.
+  if (!hand) return reassigned.size ? filterCameraFlowChains(beats, reassigned).beats : beats;
   if (!beatToTimelineMs) throw dataError("runtime_modifier_timing_required", "One-handed composition requires the original validated variant with song timing");
   // Canonical tie-breaking is independent of input event order. Simultaneous
   // Boxing lineage becomes one target, not two hits at the same location.
