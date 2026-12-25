@@ -98,7 +98,10 @@ export function transformRuntimeBeats(beats, modifiers, beatToTimelineMs, contex
     for (const beat of beats) {
       if (hand) {
         const oldHand = beat.hand ?? (String(beat.type).endsWith("_left") ? "left" : "right");
-        if (oldHand !== hand) mirrorBeat(beat);
+        // ppbpj: mirroring a lane-turn hook would swing it away from the turn.
+        // Become a straight jab of the chosen hand instead (same time/lineage).
+        if (oldHand !== hand && isLaneTurnHook(beat)) turnHookToJab(beat);
+        else if (oldHand !== hand) mirrorBeat(beat);
         if (beat.hand !== undefined) beat.hand = hand;
         beat.type = String(beat.type).replace(/_(left|right)$/u, `_${hand}`);
       }
@@ -132,6 +135,30 @@ export function transformRuntimeBeats(beats, modifiers, beatToTimelineMs, contex
   return result;
 }
 
+/**
+ * bsgen lane-turn hooks carry `rulebook-turn:<ordinal>:<chartId>:<left|right>`
+ * (older bakes: `selected-turn:<chart>:<ordinal>:<left|right>`) as eventId.
+ * @param {Beat} beat
+ */
+function isLaneTurnHook(beat) {
+  return /^hook_(left|right)$/u.test(String(beat.type)) && typeof beat.eventId === "string" && /^(rulebook-turn|selected-turn):.*:(left|right)$/u.test(beat.eventId);
+}
+/**
+ * Hook -> straight of the same (pre-swap) hand; the caller's one-handed pass
+ * then renames the hand and moves the cell to the chosen hand's column. A
+ * straight has no inward swing direction and qualifies semantically.
+ * @param {Beat} beat
+ */
+function turnHookToJab(beat) {
+  beat.type = String(beat.type).replace(/^hook_/u, "straight_");
+  if (isPlainDataRecord(beat.spatialTarget)) {
+    const target = beat.spatialTarget;
+    delete target.entryDirection;
+    target.sourceCell = -1;
+    target.qualificationMs = 100;
+    target.semanticQualification = "straight";
+  }
+}
 /** @param {number} cell @param {number} [width] */
 function reflectedCell(cell, width = 4) { return Math.floor(cell / width) * width + width - 1 - cell % width; }
 /** @param {unknown} direction */
