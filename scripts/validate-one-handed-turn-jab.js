@@ -109,9 +109,11 @@ assert.deepEqual(transformRuntimeBeats([hook("right", 9, "e9", ["n9"])], [], toM
   const pkg = structuredClone(fixture.package);
   pkg.song.audio = { filePath: "song.ogg", contentHash: `sha256:${audioHash}` };
   const packageHash = `sha256:${(await validateRuntimePackage(pkg)).packageHash.value}`;
-  // First Boxing beat: hook_right entry=left at beat 21 (10500 ms). A left turn cut at 11500 ms follows it.
+  // First Boxing beat: hook_right entry=left at beat 21 (10500 ms). A left turn cut at 11500 ms follows it;
+  // the plan returns to 12 at 20500 ms (its final, beat 39, mirrors to a right-swinging hook and stays).
   const plan = { variant: "lane-turns", initialState: { clockPosition: 12, headingDegrees: 0 }, transitions: [
-    { id: "lane-turns:authored:left", sourceCandidateId: "left", sourceCandidateKind: "authored", cueTimeMs: 11000, cutTimeMs: 11500, authoredBeat: 23, state: { clockPosition: 11, headingDegrees: 330 } }] };
+    { id: "lane-turns:authored:left", sourceCandidateId: "left", sourceCandidateKind: "authored", cueTimeMs: 11000, cutTimeMs: 11500, authoredBeat: 23, state: { clockPosition: 11, headingDegrees: 330 } },
+    { id: "lane-turns:authored:back", sourceCandidateId: "back", sourceCandidateKind: "authored", cueTimeMs: 20000, cutTimeMs: 20500, authoredBeat: 41, state: { clockPosition: 12, headingDegrees: 0 } }] };
   const musicalVariants = { schema: "aerobeat.musical-variants", schemaVersion: 4, plannerVersion: "4.0.0", durationMs: 28000,
     policy: { recoveryMs: 0, maximumShiftMs: 2000, minimumSpacingMs: 0, beatStep: 0.25 }, lateJudgementMs: 1000, activityIntervalsMs: [],
     chartBindings: [{ packageId: pkg.packageId, packageHash, chartIds: pkg.charts.map((chart) => chart.chartId).sort() }], plans: [plan], stanceActions: [] };
@@ -126,7 +128,7 @@ assert.deepEqual(transformRuntimeBeats([hook("right", 9, "e9", ["n9"])], [], toM
   };
   const off = await first({});
   assert.deepEqual([off.type, off.entry], ["hook_left", "right"], "Lane Off + loaded lane-turns annotations: the mirrored final hook stays a hook");
-  const turns = [{ turn: "left", startMs: 11000, endMs: 11500 }];
+  const turns = [{ turn: "left", startMs: 11000, endMs: 11500 }, { turn: "right", startMs: 20000, endMs: 20500 }];
   const lane = await first({ laneTurns: turns });
   assert.deepEqual([lane.type, lane.entry], ["straight_left", undefined], "360: the wrong-way final hook becomes a left jab");
   assert.notEqual(lane.variantId, off.variantId, "played lane turns bind the composite identity");
