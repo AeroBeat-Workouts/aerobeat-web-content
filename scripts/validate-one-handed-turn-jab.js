@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { transformRuntimeBeats } from "../src/runtime-modifiers.js";
 import { createAeroContentRuntime, validateRuntimePackage } from "../src/index.js";
+import { canonicalJson } from "../src/runtime-data.js";
 
 const toMs = (/** @type {number} */ beat) => beat * 500;
 // Converter/bsgen shapes: canonical inward hook on its own inner column.
@@ -108,6 +109,11 @@ assert.deepEqual(transformRuntimeBeats([hook("right", 9, "e9", ["n9"])], [], toM
   const audioHash = createHash("sha256").update(audio).digest("hex");
   const pkg = structuredClone(fixture.package);
   pkg.song.audio = { filePath: "song.ogg", contentHash: `sha256:${audioHash}` };
+  // bsgen hooks carry sourceCell -1 (no entry cell), so their swing survives the one-hand column remap.
+  const chart = pkg.charts.find((entry) => entry.mode === "boxing");
+  for (const beat of chart.beats) beat.spatialTarget.sourceCell = -1;
+  chart.prototype.contentHash = `sha256:${createHash("sha256").update(canonicalJson({ beats: chart.beats, sourceHash: chart.prototype.sourceHash, rulesetId: chart.prototype.rulesetId })).digest("hex")}`;
+  for (const trace of pkg.conversionTrace.boxing) if (trace.chartId === chart.chartId) trace.contentHash = chart.prototype.contentHash;
   const packageHash = `sha256:${(await validateRuntimePackage(pkg)).packageHash.value}`;
   // First Boxing beat: hook_right entry=left at beat 21 (10500 ms). A left turn cut at 11500 ms follows it;
   // the plan returns to 12 at 20500 ms (its final, beat 39, mirrors to a right-swinging hook and stays).
