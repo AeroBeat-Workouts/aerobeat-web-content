@@ -355,10 +355,11 @@ export async function composeRuntimeVariant(base, requestedModifiers, packageId,
   const nearHandApplied = cameraFlow && !modifiers.some((id) => id === "one_handed_left" || id === "one_handed_right") && beats.some((beat) => beat.type === "note" && !nearHandExempt.has(beat) && ((beat.hand === "left" && Number(beat.placement) % 4 === 3) || (beat.hand === "right" && Number(beat.placement) % 4 === 0)));
   if (!nearHandApplied && modifiers.length === base.modifierIds.length && modifiers.every((id, index) => id === base.modifierIds[index])) return base;
   const playedContext = nearHandApplied ? { playedInputKind: "camera" } : {};
-  // Played lane turns can change One-handed beats, so they bind the composite identity.
-  const laneTurns = context.laneTurns ?? [];
-  const turnContext = laneTurns.length && modifiers.some((id) => id === "one_handed_left" || id === "one_handed_right") ? { laneTurns } : {};
-  beats = transformRuntimeBeats(beats, modifiers, variantTiming.get(base), { cameraFlow, nearHandExempt, laneTurns });
+  /** @type {string[]} */
+  const laneChangeJabs = [];
+  beats = transformRuntimeBeats(beats, modifiers, variantTiming.get(base), { cameraFlow, nearHandExempt, laneTurns: context.laneTurns, laneChangeJabs });
+  // Lane-change jabs change the played chart, so they bind the composite identity; turns that change nothing do not.
+  const turnContext = laneChangeJabs.length ? { laneChangeJabs: laneChangeJabs.sort() } : {};
   chartCopy.beats = beats;
   const chartSuffixSeed = await sha256Hex(canonicalJson({ baseChartId: base.chartId, modifiers, ...playedContext, ...turnContext }));
   const chartId = `${base.chartId}~mods-${chartSuffixSeed.slice(0, 12)}`;

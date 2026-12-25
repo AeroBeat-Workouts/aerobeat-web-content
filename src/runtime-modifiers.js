@@ -75,7 +75,7 @@ export function retainOneHandedTimedEvents(resolvedEvents, modifierIds) {
  * @param {Beat[]} beats
  * @param {readonly string[]} modifiers
  * @param {(beat: number) => number} [beatToTimelineMs]
- * @param {{cameraFlow?: boolean, nearHandExempt?: ReadonlySet<Beat>, laneTurns?: readonly LaneTurn[]}} [context]
+ * @param {{cameraFlow?: boolean, nearHandExempt?: ReadonlySet<Beat>, laneTurns?: readonly LaneTurn[], laneChangeJabs?: string[]}} [context] laneChangeJabs receives the eventId of each hook made a jab.
  * @returns {Beat[]}
  */
 export function transformRuntimeBeats(beats, modifiers, beatToTimelineMs, context = {}) {
@@ -132,7 +132,10 @@ export function transformRuntimeBeats(beats, modifiers, beatToTimelineMs, contex
   // ppbpj: a lane-change final hook must swing toward its turn. One-handed
   // mirroring (or a chart hook) can point it away; make it a jab of the chosen
   // hand at the same time with the same eventId/lineage.
-  for (const beat of wrongWayLaneChangeFinals(result, context.laneTurns ?? [], beatToTimelineMs)) turnHookToJab(beat);
+  for (const beat of wrongWayLaneChangeFinals(result, context.laneTurns ?? [], beatToTimelineMs)) {
+    turnHookToJab(beat);
+    context.laneChangeJabs?.push(String(beat.eventId ?? beat.start));
+  }
   return result;
 }
 
