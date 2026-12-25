@@ -75,7 +75,7 @@ export function retainOneHandedTimedEvents(resolvedEvents, modifierIds) {
  * @param {Beat[]} beats
  * @param {readonly string[]} modifiers
  * @param {(beat: number) => number} [beatToTimelineMs]
- * @param {{cameraFlow?: boolean, nearHandExempt?: ReadonlySet<Beat>}} [context]
+ * @param {{cameraFlow?: boolean, nearHandExempt?: ReadonlySet<Beat>, laneTurns?: readonly LaneTurn[]}} [context]
  * @returns {Beat[]}
  */
 export function transformRuntimeBeats(beats, modifiers, beatToTimelineMs, context = {}) {
@@ -98,9 +98,9 @@ export function transformRuntimeBeats(beats, modifiers, beatToTimelineMs, contex
     for (const beat of beats) {
       if (hand) {
         const oldHand = beat.hand ?? (String(beat.type).endsWith("_left") ? "left" : "right");
-        // ppbpj: mirroring a lane-turn hook would swing it away from the turn.
-        // Become a straight jab of the chosen hand instead (same time/lineage).
-        if (oldHand !== hand && isLaneTurnHook(beat)) turnHookToJab(beat);
+        // ppbpj fallback when no lane plan is known: mirroring a bsgen turn hook
+        // would swing it away from the turn, so it becomes a jab instead.
+        if (oldHand !== hand && !context.laneTurns?.length && isLaneTurnHook(beat)) turnHookToJab(beat);
         else if (oldHand !== hand) mirrorBeat(beat);
         if (beat.hand !== undefined) beat.hand = hand;
         beat.type = String(beat.type).replace(/_(left|right)$/u, `_${hand}`);
@@ -132,8 +132,57 @@ export function transformRuntimeBeats(beats, modifiers, beatToTimelineMs, contex
     result.push(beat);
     availableAt = beatToTimelineMs(Number(beat.end ?? beat.start)) + 400;
   }
+  // ppbpj: a lane-change final hook must swing toward its turn. One-handed
+  // mirroring (or a chart hook) can point it away; make that one a jab of the
+  // chosen hand at the same time with the same eventId/lineage. Same final
+  // selection as the assembly's laneChangeFinalMarks, on the played beats.
+  let previousCutMs = -Infinity;
+  for (const cue of context.laneTurns ?? []) {
+    const fromMs = Math.max(previousCutMs, cue.startMs - 6000);
+    previousCutMs = cue.endMs;
+    let last = -Infinity;
+    for (const beat of result) {
+      const time = beatToTimelineMs(Number(beat.start));
+      if (isPunchOrFlow(beat) && time >= fromMs && time < cue.endMs && time > last) last = time;
+    }
+    if (last === -Infinity) continue;
+    for (const beat of result) {
+      if (!/^hook_(left|right)$/u.test(String(beat.type)) || beatToTimelineMs(Number(beat.start)) !== last || !isPlainDataRecord(beat.spatialTarget)) continue;
+      const entry = beat.spatialTarget.entryDirection;
+      if ((entry === "left" || entry === "right") && entry !== cue.turn) turnHookToJab(beat);
+    }
+  }
   return result;
 }
+
+/** @typedef {{turn: 'left' | 'right', startMs: number, endMs: number}} LaneTurn */
+
+/**
+ * Left/right lane turns, in song ms, from validated musical annotations: the
+ * lane-turns plan, else a single heading plan. Matches the assembly's authored
+ * timeline cues (cue -> cut window, clockwise heading delta sign).
+ * @param {unknown} annotations
+ * @returns {readonly LaneTurn[]}
+ */
+export function laneTurnWindows(annotations) {
+  if (!isPlainDataRecord(annotations) || !Array.isArray(annotations.plans)) return Object.freeze([]);
+  const headingPlans = annotations.plans.filter((plan) => isPlainDataRecord(plan) && plan.variant !== "mixed");
+  const plan = headingPlans.find((entry) => entry.variant === "lane-turns") ?? (headingPlans.length === 1 ? headingPlans[0] : null);
+  if (!plan || !Array.isArray(plan.transitions)) return Object.freeze([]);
+  /** @type {LaneTurn[]} */
+  const turns = [];
+  let heading = Number(isPlainDataRecord(plan.initialState) ? plan.initialState.headingDegrees ?? 0 : 0);
+  for (const cut of plan.transitions) {
+    if (!isPlainDataRecord(cut) || !isPlainDataRecord(cut.state)) continue;
+    const next = Number(cut.state.headingDegrees);
+    const delta = (next - heading + 540) % 360 - 180;
+    heading = next;
+    if (delta !== 0 && Number.isFinite(delta)) turns.push(Object.freeze({ turn: delta < 0 ? "left" : "right", startMs: Number(cut.cueTimeMs), endMs: Number(cut.cutTimeMs) }));
+  }
+  return Object.freeze(turns.sort((a, b) => a.startMs - b.startMs));
+}
+/** @param {Beat} beat */
+function isPunchOrFlow(beat) { return beat.type === "note" || /^(straight|hook|uppercut)_(left|right)$/u.test(String(beat.type)); }
 
 /**
  * bsgen lane-turn hooks carry `rulebook-turn:<ordinal>:<chartId>:<left|right>`
@@ -144,9 +193,9 @@ function isLaneTurnHook(beat) {
   return /^hook_(left|right)$/u.test(String(beat.type)) && typeof beat.eventId === "string" && /^(rulebook-turn|selected-turn):.*:(left|right)$/u.test(beat.eventId);
 }
 /**
- * Hook -> straight of the same (pre-swap) hand; the caller's one-handed pass
- * then renames the hand and moves the cell to the chosen hand's column. A
- * straight has no inward swing direction and qualifies semantically.
+ * Hook -> straight of the same hand, keeping its cell (the one-handed pass
+ * moves it to the chosen hand's column). A straight has no inward swing
+ * direction and qualifies semantically.
  * @param {Beat} beat
  */
 function turnHookToJab(beat) {

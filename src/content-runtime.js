@@ -9,6 +9,7 @@ import {
 } from "@aerobeat/web-contracts";
 import { normalizeAssetPath, publicAssetSnapshots } from "./assets.js";
 import { composeRuntimeVariant, validateRuntimePackage } from "./package-content.js";
+import { laneTurnWindows } from "./runtime-modifiers.js";
 import { createContentPreparation } from "./content-preparation.js";
 import { boundMusicalVariants, captureContentRecord, captureEncodedFamilyInput } from "./content-preparation-core.js";
 import { canonicalJson, cloneFrozenData, compareCodePoints, createValidationScheduler, dataError, dataProperty, diagnosticString, isPlainDataRecord, runtimePackageDataLimits } from "./runtime-data.js";
@@ -272,10 +273,10 @@ export function createAeroContentRuntime(options = {}) {
       const newFlow = validated.package.charts.find((chart) => chart.mode === "flow");
       if (oldFlow.contentHash !== newFlow.contentHash || oldFlow.chartId !== newFlow.chartId || oldFlow.beats.length !== newFlow.beats.length) throw dataError("boxing_reprocess_flow_changed", "Replacement must preserve the loaded Flow chart");
       const target = validated.variants.find((variant) => variant.variantId === previousVariant?.variantId) ?? validated.variants.find((variant) => variant.rulesetId === previousVariant?.rulesetId) ?? validated.variants[0] ?? null;
-      const resolved = target ? await composeRuntimeVariant(target, previousModifiers, String(packageId), { inputKind: selectedInputKind }) : target;
+      const nextMusicalVariants = boundMusicalVariants(dataProperty(input, "musicalVariants"), validated.package, validated.packageHash);
+      const resolved = target ? await composeRuntimeVariant(target, previousModifiers, String(packageId), { inputKind: selectedInputKind, laneTurns: laneTurnWindows(nextMusicalVariants) }) : target;
       checkGeneration(localGeneration);
       const nextEvents = resolved ? timelineFor(resolved, validated.beatToTimelineMs) : Object.freeze([]);
-      const nextMusicalVariants = boundMusicalVariants(dataProperty(input, "musicalVariants"), validated.package, validated.packageHash);
       musicalVariants = nextMusicalVariants;
       loadedPackage = validated.package; loadedBeatToTimelineMs = validated.beatToTimelineMs; spawnTiming = validated.spawnTiming; packageHash = validated.packageHash;
       variantById = new Map(validated.variants.map((variant) => [variant.variantId, variant])); composedVariants.clear();
@@ -620,7 +621,7 @@ export function createAeroContentRuntime(options = {}) {
       await createValidationScheduler(activeAbort.signal, runtimeOptions.beforeContentWork).checkpoint().catch((cause) => { checkGeneration(expectedGeneration); throw cause; });
       checkGeneration(expectedGeneration);
     }
-    const composed = await composeRuntimeVariant(base, modifiers, String(packageId), { inputKind });
+    const composed = await composeRuntimeVariant(base, modifiers, String(packageId), { inputKind, laneTurns: laneTurnWindows(musicalVariants) });
     checkGeneration(expectedGeneration);
     composedVariants.set(key, composed);
     return composed;
@@ -641,7 +642,7 @@ export function createAeroContentRuntime(options = {}) {
     const requested = Array.isArray(current.provenance.requestedModifierIds) ? /** @type {readonly string[]} */ (current.provenance.requestedModifierIds) : [];
     const key = `${base.variantId}|${[...requested].sort().join(",")}|${selectedInputKind ?? ""}`;
     const cached = sibling.composed.get(key); if (cached) return cached;
-    const composed = await composeRuntimeVariant(base, requested, sibling.packageId, { inputKind: selectedInputKind });
+    const composed = await composeRuntimeVariant(base, requested, sibling.packageId, { inputKind: selectedInputKind, laneTurns: laneTurnWindows(musicalVariants) });
     checkGeneration(expectedGeneration);
     sibling.composed.set(key, composed);
     return composed;
