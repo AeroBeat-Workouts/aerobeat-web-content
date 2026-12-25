@@ -314,7 +314,7 @@ export function assertCurrentFlowRulesetBinding(packageValue) {
  * @param {RuntimeVariant} base
  * @param {readonly string[]} requestedModifiers
  * @param {string} packageId
- * @param {{inputKind?: 'camera' | 'xr', laneTurns?: readonly import('./runtime-modifiers.js').LaneTurn[]}} [context] laneTurns: loaded lane plan (ppbpj).
+ * @param {{inputKind?: 'camera' | 'xr', laneTurns?: readonly import('./runtime-modifiers.js').LaneTurn[]}} [context] laneTurns: the run's played lane turns (ppbpj).
  * @returns {Promise<RuntimeVariant>}
  */
 export async function composeRuntimeVariant(base, requestedModifiers, packageId, context = {}) {
@@ -355,12 +355,15 @@ export async function composeRuntimeVariant(base, requestedModifiers, packageId,
   const nearHandApplied = cameraFlow && !modifiers.some((id) => id === "one_handed_left" || id === "one_handed_right") && beats.some((beat) => beat.type === "note" && !nearHandExempt.has(beat) && ((beat.hand === "left" && Number(beat.placement) % 4 === 3) || (beat.hand === "right" && Number(beat.placement) % 4 === 0)));
   if (!nearHandApplied && modifiers.length === base.modifierIds.length && modifiers.every((id, index) => id === base.modifierIds[index])) return base;
   const playedContext = nearHandApplied ? { playedInputKind: "camera" } : {};
-  beats = transformRuntimeBeats(beats, modifiers, variantTiming.get(base), { cameraFlow, nearHandExempt, laneTurns: context.laneTurns });
+  // Played lane turns can change One-handed beats, so they bind the composite identity.
+  const laneTurns = context.laneTurns ?? [];
+  const turnContext = laneTurns.length && modifiers.some((id) => id === "one_handed_left" || id === "one_handed_right") ? { laneTurns } : {};
+  beats = transformRuntimeBeats(beats, modifiers, variantTiming.get(base), { cameraFlow, nearHandExempt, laneTurns });
   chartCopy.beats = beats;
-  const chartSuffixSeed = await sha256Hex(canonicalJson({ baseChartId: base.chartId, modifiers, ...playedContext }));
+  const chartSuffixSeed = await sha256Hex(canonicalJson({ baseChartId: base.chartId, modifiers, ...playedContext, ...turnContext }));
   const chartId = `${base.chartId}~mods-${chartSuffixSeed.slice(0, 12)}`;
   const variantId = base.mode === "flow"
-    ? `${base.variantId}~mods-${(await sha256Hex(canonicalJson({ baseVariantId: base.variantId, rulesetId: base.rulesetId, modifiers, ...playedContext }))).slice(0, 12)}`
+    ? `${base.variantId}~mods-${(await sha256Hex(canonicalJson({ baseVariantId: base.variantId, rulesetId: base.rulesetId, modifiers, ...playedContext, ...turnContext }))).slice(0, 12)}`
     : chartId;
   chartCopy.chartId = chartId;
   if (base.mode === "boxing") {

@@ -1,8 +1,12 @@
 // @ts-check
-// ppbpj: One-handed must not mirror a lane-turn hook into a hook that swings
-// away from the turn. It becomes a straight jab of the chosen hand instead.
+// ppbpj: under One-handed, a lane-change final hook that swings away from the
+// turn becomes a straight jab of the chosen hand. Only the run's played lane
+// turns count; loaded annotations alone never do.
 import assert from "node:assert/strict";
-import { laneTurnWindows, transformRuntimeBeats } from "../src/runtime-modifiers.js";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { transformRuntimeBeats } from "../src/runtime-modifiers.js";
+import { createAeroContentRuntime, validateRuntimePackage } from "../src/index.js";
 
 const toMs = (/** @type {number} */ beat) => beat * 500;
 // Converter/bsgen shapes: canonical inward hook on its own inner column.
@@ -24,34 +28,16 @@ const jab = (/** @type {"left"|"right"} */ hand, /** @type {ReturnType<typeof ho
   timingWindowMs: 180, evidenceFreshnessMs: 150
 });
 
-// Right-only, right turn (hook_left) -> right-hand jab, same timing/lineage.
-{
-  const [beat] = transformRuntimeBeats([rightTurn()], ["one_handed_right"], toMs);
-  assert.deepEqual(beat, jab("right", rightTurn()), "right-only: right-turn hook_left becomes a straight_right jab");
-}
-// Left-only, left turn (hook_right) -> left-hand jab.
-{
-  const [beat] = transformRuntimeBeats([leftTurn()], ["one_handed_left"], toMs);
-  assert.deepEqual(beat, jab("left", leftTurn()), "left-only: left-turn hook_right becomes a straight_left jab");
-}
-// Turn hook already on the chosen hand: unchanged, it already points the turn's way.
-{
-  assert.deepEqual(transformRuntimeBeats([rightTurn()], ["one_handed_left"], toMs), [rightTurn()], "left-only keeps the right-turn hook_left");
-  assert.deepEqual(transformRuntimeBeats([leftTurn()], ["one_handed_right"], toMs), [leftTurn()], "right-only keeps the left-turn hook_right");
-}
-// Older selected-turn bakes use the same trailing direction.
-{
-  const old = hook("left", 8, "selected-turn:0:2:right", ["selected-turn:2:drop"]);
-  const [beat] = transformRuntimeBeats([structuredClone(old)], ["one_handed_right"], toMs);
-  assert.equal(beat.type, "straight_right");
-  assert.equal(beat.eventId, old.eventId);
-}
-// Ordinary (non-turn) hooks still mirror as before.
+// Without played lane turns, every hook mirrors as before (bsgen turn hooks included).
 {
   const [beat] = transformRuntimeBeats([hook("left", 8, "chart-boxing:event:4", ["note-004"])], ["one_handed_right"], toMs);
   assert.deepEqual(beat, hook("right", 8, "chart-boxing:event:4", ["note-004"]), "non-turn hook_left mirrors to hook_right");
   const [other] = transformRuntimeBeats([hook("right", 8, "chart-boxing:event:5", ["note-005"])], ["one_handed_left"], toMs);
   assert.deepEqual(other, hook("left", 8, "chart-boxing:event:5", ["note-005"]), "non-turn hook_right mirrors to hook_left");
+}
+{
+  const [beat] = transformRuntimeBeats([rightTurn()], ["one_handed_right"], toMs);
+  assert.deepEqual(beat, hook("right", 8, rightTurn().eventId, rightTurn().sourceEventIds), "no lane turns: a bsgen turn hook mirrors like any hook");
 }
 // No One-handed: turn hooks are untouched.
 assert.deepEqual(transformRuntimeBeats([rightTurn()], ["seated"], toMs), [{ ...rightTurn(), spatialTarget: { ...rightTurn().spatialTarget } }]);
@@ -113,18 +99,40 @@ const straight = (/** @type {"left"|"right"} */ hand, /** @type {number} */ star
 // Two-handed play is unchanged even with a lane plan.
 assert.deepEqual(transformRuntimeBeats([hook("right", 9, "e9", ["n9"])], [], toMs, { laneTurns: [right] }), [hook("right", 9, "e9", ["n9"])]);
 
-// laneTurnWindows: clockwise heading delta sign, cue -> cut windows, lane-turns plan.
+// Runtime selection: the jab follows the run's played turns, not the loaded
+// annotations. Lane Off (no laneTurns) keeps the mirrored hook even though the
+// package carries a lane-turns plan; 360 (laneTurns supplied) jabs.
 {
-  const annotations = { plans: [
-    { variant: "mixed", initialState: { mode: "boxing" }, transitions: [] },
-    { variant: "lane-turns", initialState: { clockPosition: 12, headingDegrees: 0 }, transitions: [
-      { cueTimeMs: 100, cutTimeMs: 900, state: { clockPosition: 3, headingDegrees: 90 } },
-      { cueTimeMs: 1000, cutTimeMs: 1900, state: { clockPosition: 3, headingDegrees: 90 } },
-      { cueTimeMs: 2000, cutTimeMs: 2900, state: { clockPosition: 12, headingDegrees: 0 } },
-      { cueTimeMs: 3000, cutTimeMs: 3900, state: { clockPosition: 11, headingDegrees: 330 } }] }] };
-  assert.deepEqual(laneTurnWindows(annotations), [{ turn: "right", startMs: 100, endMs: 900 }, { turn: "left", startMs: 2000, endMs: 2900 }, { turn: "left", startMs: 3000, endMs: 3900 }]);
-  assert.deepEqual(laneTurnWindows(null), []);
-  assert.deepEqual(laneTurnWindows({ plans: [{ variant: "mixed", initialState: { mode: "flow" }, transitions: [] }] }), []);
+  const fixture = JSON.parse(await readFile(new URL("../fixtures/flow-colliders-3c9d-successor-v1.json", import.meta.url), "utf8"));
+  const audio = new TextEncoder().encode("one-handed-turn-jab-audio");
+  const audioHash = createHash("sha256").update(audio).digest("hex");
+  const pkg = structuredClone(fixture.package);
+  pkg.song.audio = { filePath: "song.ogg", contentHash: `sha256:${audioHash}` };
+  const packageHash = `sha256:${(await validateRuntimePackage(pkg)).packageHash.value}`;
+  // First Boxing beat: hook_right entry=left at beat 21 (10500 ms). A left turn cut at 11500 ms follows it.
+  const plan = { variant: "lane-turns", initialState: { clockPosition: 12, headingDegrees: 0 }, transitions: [
+    { id: "lane-turns:authored:left", sourceCandidateId: "left", sourceCandidateKind: "authored", cueTimeMs: 11000, cutTimeMs: 11500, authoredBeat: 23, state: { clockPosition: 11, headingDegrees: 330 } }] };
+  const musicalVariants = { schema: "aerobeat.musical-variants", schemaVersion: 4, plannerVersion: "4.0.0", durationMs: 28000,
+    policy: { recoveryMs: 0, maximumShiftMs: 2000, minimumSpacingMs: 0, beatStep: 0.25 }, lateJudgementMs: 1000, activityIntervalsMs: [],
+    chartBindings: [{ packageId: pkg.packageId, packageHash, chartIds: pkg.charts.map((chart) => chart.chartId).sort() }], plans: [plan], stanceActions: [] };
+  const runtime = createAeroContentRuntime();
+  await runtime.loadPackage({ package: pkg, packageHash, assets: [{ path: "song.ogg", bytes: audio, hash: audioHash }], musicalVariants });
+  assert.equal(runtime.getMusicalVariants()?.plans[0].variant, "lane-turns", "annotations with a lane-turns plan are loaded");
+  const boxing = runtime.getSnapshot().variants.find((variant) => variant.mode === "boxing");
+  const first = async (/** @type {Record<string, unknown>} */ selection) => {
+    await runtime.selectVariant(boxing.variantId, { modifierIds: ["one_handed_left"], ...selection });
+    const event = runtime.getSnapshot().resolvedEvents.find((entry) => entry.centerTimestampMs === 10500);
+    return { type: event?.authoredBeat?.type, entry: event?.authoredBeat?.spatialTarget?.entryDirection, variantId: runtime.getSnapshot().selectedVariant.variantId };
+  };
+  const off = await first({});
+  assert.deepEqual([off.type, off.entry], ["hook_left", "right"], "Lane Off + loaded lane-turns annotations: the mirrored final hook stays a hook");
+  const turns = [{ turn: "left", startMs: 11000, endMs: 11500 }];
+  const lane = await first({ laneTurns: turns });
+  assert.deepEqual([lane.type, lane.entry], ["straight_left", undefined], "360: the wrong-way final hook becomes a left jab");
+  assert.notEqual(lane.variantId, off.variantId, "played lane turns bind the composite identity");
+  assert.deepEqual([(await first({})).type, (await first({ laneTurns: turns })).type], ["hook_left", "straight_left"], "cache keys keep the two selections apart");
+  await assert.rejects(() => runtime.selectVariant(boxing.variantId, { modifierIds: ["one_handed_left"], laneTurns: [{ turn: "up", startMs: 0, endMs: 1 }] }), { code: "selection_invalid" });
+  runtime.destroy();
 }
 
 console.log("one-handed turn jab: ok");
