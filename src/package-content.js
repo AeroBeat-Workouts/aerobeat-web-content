@@ -328,7 +328,9 @@ export async function composeRuntimeVariant(base, requestedModifiers, packageId,
   if (modifiers.includes("speed_slow") && modifiers.includes("speed_fast")) throw dataError("modifier_conflict", "Choose exactly one playback speed");
   if (base.mode !== "flow" && modifiers.includes("no_bombs")) throw dataError("modifier_not_applicable", "No Bombs is available only for Flow");
   const sameModifiers = modifiers.every((entry, index) => entry === base.modifierIds[index]) && modifiers.length === base.modifierIds.length;
-  if (sameModifiers && base.provenance.playedInputKind === (cameraFlow ? "camera" : undefined)) return base;
+  // Played lane turns may change lane-change finals even with no modifier (ppbpj + 9yzke).
+  const laneTurns = context.laneTurns?.length ? context.laneTurns : undefined;
+  if (sameModifiers && !laneTurns && base.provenance.playedInputKind === (cameraFlow ? "camera" : undefined)) return base;
   const root = compositeRoots.get(base);
   if (root) {
     requested = normalizeModifiers([...new Set([...base.provenance.requestedModifierIds, ...requested])]);
@@ -353,13 +355,16 @@ export async function composeRuntimeVariant(base, requestedModifiers, packageId,
     }
   }
   const nearHandApplied = cameraFlow && !modifiers.some((id) => id === "one_handed_left" || id === "one_handed_right") && beats.some((beat) => beat.type === "note" && !nearHandExempt.has(beat) && ((beat.hand === "left" && Number(beat.placement) % 4 === 3) || (beat.hand === "right" && Number(beat.placement) % 4 === 0)));
-  if (!nearHandApplied && modifiers.length === base.modifierIds.length && modifiers.every((id, index) => id === base.modifierIds[index])) return base;
+  const unmodified = !nearHandApplied && modifiers.length === base.modifierIds.length && modifiers.every((id, index) => id === base.modifierIds[index]);
+  if (unmodified && !laneTurns) return base;
   const playedContext = nearHandApplied ? { playedInputKind: "camera" } : {};
   /** @type {string[]} */
-  const laneChangeJabs = [];
-  beats = transformRuntimeBeats(beats, modifiers, variantTiming.get(base), { cameraFlow, nearHandExempt, laneTurns: context.laneTurns, laneChangeJabs });
-  // Lane-change jabs change the played chart, so they bind the composite identity; turns that change nothing do not.
-  const turnContext = laneChangeJabs.length ? { laneChangeJabs: laneChangeJabs.sort() } : {};
+  const laneChangeFinals = [];
+  beats = transformRuntimeBeats(beats, modifiers, variantTiming.get(base), { cameraFlow, nearHandExempt, laneTurns, laneChangeFinals });
+  // Turns that change no final leave an unmodified chart as it was.
+  if (unmodified && !laneChangeFinals.length) return base;
+  // Changed lane-change finals change the played chart, so they bind the composite identity.
+  const turnContext = laneChangeFinals.length ? { laneChangeFinals: laneChangeFinals.sort() } : {};
   chartCopy.beats = beats;
   const chartSuffixSeed = await sha256Hex(canonicalJson({ baseChartId: base.chartId, modifiers, ...playedContext, ...turnContext }));
   const chartId = `${base.chartId}~mods-${chartSuffixSeed.slice(0, 12)}`;
@@ -385,7 +390,9 @@ export async function composeRuntimeVariant(base, requestedModifiers, packageId,
   const frozenChart = /** @type {DataRecord} */ (cloneFrozenData(chartCopy));
   const mapHashValue = base.mode === "flow" ? requireHashString(frozenChart.contentHash, "flow_content_hash_invalid").slice(7) : await sha256Hex(canonicalJson(frozenChart));
   const scoringMapHashValue = base.mode === "flow" ? await sha256Hex(canonicalJson(flowScoringProjection(frozenChart))) : mapHashValue;
-  const scoreValue = await sha256Hex(canonicalJson({ packageId, chartId, rulesetId: base.rulesetId, recipeId: base.recipeId, modifiers, mapHashValue: scoringMapHashValue, ranked: false }));
+  // A lane-final-only change (9yzke, no modifier) is the run's own chart, not an assist: keep the base rank.
+  const ranked = unmodified ? base.ranked : false, localOnly = unmodified ? base.localOnly : true;
+  const scoreValue = await sha256Hex(canonicalJson({ packageId, chartId, rulesetId: base.rulesetId, recipeId: base.recipeId, modifiers, mapHashValue: scoringMapHashValue, ranked }));
   const composite = Object.freeze({
     variantId,
     chartId,
@@ -393,8 +400,8 @@ export async function composeRuntimeVariant(base, requestedModifiers, packageId,
     rulesetId: base.rulesetId,
     recipeId: base.recipeId,
     modifierIds: Object.freeze(modifiers),
-    ranked: false,
-    localOnly: true,
+    ranked,
+    localOnly,
     mapHash: contentHash(mapHashValue),
     scoreIdentityHash: contentHash(scoreValue),
     provenance: Object.freeze({ schema: "aerobeat/runtime_variant_provenance", version: 1, kind: "runtime_composite", baseVariantId: base.variantId, requestedModifierIds: Object.freeze(requested), effectiveModifierIds: Object.freeze([...modifiers]), ...playedContext }),

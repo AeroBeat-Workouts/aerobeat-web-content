@@ -75,7 +75,7 @@ export function retainOneHandedTimedEvents(resolvedEvents, modifierIds) {
  * @param {Beat[]} beats
  * @param {readonly string[]} modifiers
  * @param {(beat: number) => number} [beatToTimelineMs]
- * @param {{cameraFlow?: boolean, nearHandExempt?: ReadonlySet<Beat>, laneTurns?: readonly LaneTurn[], laneChangeJabs?: string[]}} [context] laneChangeJabs receives the eventId of each hook made a jab.
+ * @param {{cameraFlow?: boolean, nearHandExempt?: ReadonlySet<Beat>, laneTurns?: readonly LaneTurn[], laneChangeFinals?: string[]}} [context] laneChangeFinals receives the eventId of each lane-change final hook changed.
  * @returns {Beat[]}
  */
 export function transformRuntimeBeats(beats, modifiers, beatToTimelineMs, context = {}) {
@@ -106,7 +106,21 @@ export function transformRuntimeBeats(beats, modifiers, beatToTimelineMs, contex
       remapTargets(beat, mapCell);
     }
   }
-  if (!hand) return beats;
+  if (!hand) {
+    if (!context.laneTurns?.length) return beats;
+    if (!beatToTimelineMs) throw dataError("runtime_modifier_timing_required", "Lane-change finals require the original validated variant with song timing");
+    // 9yzke: with both hands, a wrong-way lane-change final hook moves to the
+    // other hand (the cross-body hook that swings toward the turn, like bsgen's
+    // turn hook), same time and eventId/lineage. A simultaneous punch on that
+    // hand wins: the hook is then left as authored.
+    for (const beat of wrongWayLaneChangeFinals(beats, context.laneTurns, beatToTimelineMs)) {
+      const time = beatToTimelineMs(Number(beat.start)), other = handOf(beat) === "left" ? "right" : "left";
+      if (beats.some((entry) => entry !== beat && isPunchOrFlow(entry) && handOf(entry) === other && beatToTimelineMs(Number(entry.start)) === time)) continue;
+      mirrorBeat(beat);
+      context.laneChangeFinals?.push(String(beat.eventId ?? beat.start));
+    }
+    return beats;
+  }
   if (!beatToTimelineMs) throw dataError("runtime_modifier_timing_required", "One-handed composition requires the original validated variant with song timing");
   // Canonical tie-breaking is independent of input event order. Simultaneous
   // Boxing lineage becomes one target, not two hits at the same location.
@@ -134,7 +148,7 @@ export function transformRuntimeBeats(beats, modifiers, beatToTimelineMs, contex
   // hand at the same time with the same eventId/lineage.
   for (const beat of wrongWayLaneChangeFinals(result, context.laneTurns ?? [], beatToTimelineMs)) {
     turnHookToJab(beat);
-    context.laneChangeJabs?.push(String(beat.eventId ?? beat.start));
+    context.laneChangeFinals?.push(String(beat.eventId ?? beat.start));
   }
   return result;
 }
@@ -168,6 +182,8 @@ function wrongWayLaneChangeFinals(beats, laneTurns, beatToTimelineMs) {
   }
   return wrong;
 }
+/** @param {Beat} beat */
+function handOf(beat) { return beat.hand ?? String(beat.type).match(/_(left|right)$/u)?.[1]; }
 /** @param {Beat} beat */
 function isPunchOrFlow(beat) { return beat.type === "note" || /^(straight|hook|uppercut)_(left|right)$/u.test(String(beat.type)); }
 /**

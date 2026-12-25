@@ -1,7 +1,7 @@
 // @ts-check
-// ppbpj: under One-handed, a lane-change final hook that swings away from the
-// turn becomes a straight jab of the chosen hand. Only the run's played lane
-// turns count; loaded annotations alone never do.
+// ppbpj + 9yzke: a lane-change final hook that swings away from the turn becomes
+// a straight jab of the chosen hand (One-handed) or moves to the other hand
+// (two hands). Only the run's played lane turns count; annotations never do.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -97,8 +97,29 @@ const straight = (/** @type {"left"|"right"} */ hand, /** @type {number} */ star
   const [beat] = transformRuntimeBeats([hook("left", 9, "rulebook-turn:0:c:right", ["rulebook-turn:m"])], ["one_handed_right"], toMs, { laneTurns: [right] });
   assert.deepEqual(beat, jab("right", hook("left", 9, "rulebook-turn:0:c:right", ["rulebook-turn:m"])));
 }
-// Two-handed play is unchanged even with a lane plan.
-assert.deepEqual(transformRuntimeBeats([hook("right", 9, "e9", ["n9"])], [], toMs, { laneTurns: [right] }), [hook("right", 9, "e9", ["n9"])]);
+// 9yzke two-handed: a wrong-way lane-change final hook moves to the other hand
+// (mirrorBeat: hand, type, cell, direction), same time and eventId/lineage.
+{
+  const changed = [];
+  const [beat] = transformRuntimeBeats([hook("right", 9, "e9", ["n9"])], [], toMs, { laneTurns: [right], laneChangeFinals: changed });
+  assert.deepEqual(beat, hook("left", 9, "e9", ["n9"]), "right turn: hook_right entry=left becomes hook_left entry=right");
+  assert.deepEqual(changed, ["e9"]);
+  assert.deepEqual(transformRuntimeBeats([hook("left", 9, "e9", ["n9"])], [], toMs, { laneTurns: [left] }), [hook("right", 9, "e9", ["n9"])], "left turn: hook_left entry=right becomes hook_right entry=left");
+  // Already toward the turn: unchanged.
+  assert.deepEqual(transformRuntimeBeats([hook("left", 9, "e9", ["n9"])], [], toMs, { laneTurns: [right] }), [hook("left", 9, "e9", ["n9"])]);
+  assert.deepEqual(transformRuntimeBeats([hook("right", 9, "e9", ["n9"])], [], toMs, { laneTurns: [left] }), [hook("right", 9, "e9", ["n9"])]);
+  // Lane Off (no turns): nothing changes, the same beats come back.
+  const offBeats = [hook("right", 9, "e9", ["n9"])];
+  assert.equal(transformRuntimeBeats(offBeats, [], toMs), offBeats);
+  assert.deepEqual(offBeats, [hook("right", 9, "e9", ["n9"])]);
+  // Only the final changes; earlier wrong-way hooks stay.
+  assert.deepEqual(transformRuntimeBeats([hook("right", 6, "e6", ["n6"]), hook("right", 9, "e9", ["n9"])], [], toMs, { laneTurns: [right] }).map((entry) => entry.type), ["hook_right", "hook_left"]);
+  // A simultaneous punch on the other hand wins: both are left as authored.
+  const pair = () => [hook("right", 9, "e9", ["n9"]), straight("left", 9, "s9")];
+  const kept = [];
+  assert.deepEqual(transformRuntimeBeats(pair(), [], toMs, { laneTurns: [right], laneChangeFinals: kept }), pair(), "other hand busy at the same time: no mirror");
+  assert.deepEqual(kept, []);
+}
 
 // Runtime selection: the jab follows the run's played turns, not the loaded
 // annotations. Lane Off (no laneTurns) keeps the mirrored hook even though the
@@ -140,6 +161,18 @@ assert.deepEqual(transformRuntimeBeats([hook("right", 9, "e9", ["n9"])], [], toM
   assert.notEqual(lane.variantId, off.variantId, "played lane turns bind the composite identity");
   assert.deepEqual([(await first({})).type, (await first({ laneTurns: turns })).type], ["hook_left", "straight_left"], "cache keys keep the two selections apart");
   await assert.rejects(() => runtime.selectVariant(boxing.variantId, { modifierIds: ["one_handed_left"], laneTurns: [{ turn: "up", startMs: 0, endMs: 1 }] }), { code: "selection_invalid" });
+  // 9yzke two-handed through the runtime: final before the right turn (beat 39, 19500 ms) is hook_right entry=left.
+  const two = async (/** @type {Record<string, unknown>} */ selection) => {
+    await runtime.selectVariant(boxing.variantId, { modifierIds: [], ...selection });
+    const snapshot = runtime.getSnapshot(), event = snapshot.resolvedEvents.find((entry) => entry.centerTimestampMs === 19500);
+    return { type: event?.authoredBeat?.type, entry: event?.authoredBeat?.spatialTarget?.entryDirection, eventId: event?.eventId, variant: snapshot.selectedVariant };
+  };
+  const twoOff = await two({});
+  assert.deepEqual([twoOff.type, twoOff.entry, twoOff.variant.variantId], ["hook_right", "left", boxing.variantId], "two-handed Lane Off: authored chart unchanged");
+  const twoLane = await two({ laneTurns: turns });
+  assert.deepEqual([twoLane.type, twoLane.entry, twoLane.eventId], ["hook_left", "right", twoOff.eventId], "two-handed 360: wrong-way final mirrors to the other hand");
+  assert.notEqual(twoLane.variant.variantId, boxing.variantId);
+  assert.equal(twoLane.variant.ranked, boxing.ranked, "a lane-final-only change keeps the base rank");
   runtime.destroy();
 }
 

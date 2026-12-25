@@ -655,7 +655,7 @@ export function createAeroContentRuntime(options = {}) {
     const current = selectedVariant;
     const base = current ? sibling.variants.find((variant) => variant.mode === current.mode && variant.rulesetId === current.rulesetId) : undefined;
     if (!current || !base) throw dataError("sibling_variant_unavailable", "Sibling difficulty has no chart for the selected mode and ruleset");
-    if (current.provenance.kind !== "runtime_composite" && selectedInputKind !== "camera") return base;
+    if (current.provenance.kind !== "runtime_composite" && selectedInputKind !== "camera" && !selectedLaneTurns.length) return base;
     const requested = Array.isArray(current.provenance.requestedModifierIds) ? /** @type {readonly string[]} */ (current.provenance.requestedModifierIds) : [];
     const key = `${base.variantId}|${[...requested].sort().join(",")}|${selectedInputKind ?? ""}|${laneTurnsKey(selectedLaneTurns)}`;
     const cached = sibling.composed.get(key); if (cached) return cached;
