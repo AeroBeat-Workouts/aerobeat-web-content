@@ -150,6 +150,13 @@ export function transformRuntimeBeats(beats, modifiers, beatToTimelineMs, contex
     turnHookToJab(beat);
     context.laneChangeFinals?.push(String(beat.eventId ?? beat.start));
   }
+  // bxmym: the same for Flow. A mirrored final swing that points away from its
+  // turn becomes an Any note (no direction) at the same time and cell.
+  for (const beat of wrongWayFlowFinals(result, context.laneTurns ?? [], beatToTimelineMs)) {
+    beat.requiresDirection = false;
+    delete beat.direction;
+    context.laneChangeFinals?.push(String(beat.eventId ?? beat.start));
+  }
   return result;
 }
 
@@ -163,7 +170,28 @@ export function transformRuntimeBeats(beats, modifiers, beatToTimelineMs, contex
  * @returns {Beat[]}
  */
 function wrongWayLaneChangeFinals(beats, laneTurns, beatToTimelineMs) {
-  const wrong = [];
+  return laneChangeFinals(beats, laneTurns, beatToTimelineMs).filter(({ beat, turn }) => {
+    if (!/^hook_(left|right)$/u.test(String(beat.type)) || !isPlainDataRecord(beat.spatialTarget)) return false;
+    const entry = beat.spatialTarget.entryDirection;
+    return (entry === "left" || entry === "right") && entry !== turn;
+  }).map(({ beat }) => beat);
+}
+/** Flow finals whose swing has a sideways part away from the turn (Beat Saber cut directions). */
+const FLOW_SIDE = Object.freeze({ 2: "left", 3: "right", 4: "left", 5: "right", 6: "left", 7: "right" });
+/** @param {readonly Beat[]} beats @param {readonly LaneTurn[]} laneTurns @param {(beat: number) => number} beatToTimelineMs @returns {Beat[]} */
+function wrongWayFlowFinals(beats, laneTurns, beatToTimelineMs) {
+  return laneChangeFinals(beats, laneTurns, beatToTimelineMs).filter(({ beat, turn }) => {
+    const side = beat.type === "note" && beat.requiresDirection === true ? FLOW_SIDE[/** @type {keyof typeof FLOW_SIDE} */ (Number(beat.direction))] : undefined;
+    return side !== undefined && side !== turn;
+  }).map(({ beat }) => beat);
+}
+/**
+ * Every beat at each turn's final punch/flow time.
+ * @param {readonly Beat[]} beats @param {readonly LaneTurn[]} laneTurns @param {(beat: number) => number} beatToTimelineMs
+ * @returns {{beat: Beat, turn: 'left' | 'right'}[]}
+ */
+function laneChangeFinals(beats, laneTurns, beatToTimelineMs) {
+  const finals = [];
   let previousCutMs = -Infinity;
   for (const cue of laneTurns) {
     const fromMs = Math.max(previousCutMs, cue.startMs - 6000);
@@ -174,13 +202,9 @@ function wrongWayLaneChangeFinals(beats, laneTurns, beatToTimelineMs) {
       if (isPunchOrFlow(beat) && time >= fromMs && time < cue.endMs && time > last) last = time;
     }
     if (last === -Infinity) continue;
-    for (const beat of beats) {
-      if (!/^hook_(left|right)$/u.test(String(beat.type)) || beatToTimelineMs(Number(beat.start)) !== last || !isPlainDataRecord(beat.spatialTarget)) continue;
-      const entry = beat.spatialTarget.entryDirection;
-      if ((entry === "left" || entry === "right") && entry !== cue.turn) wrong.push(beat);
-    }
+    for (const beat of beats) if (beatToTimelineMs(Number(beat.start)) === last) finals.push({ beat, turn: cue.turn });
   }
-  return wrong;
+  return finals;
 }
 /** @param {Beat} beat */
 function handOf(beat) { return beat.hand ?? String(beat.type).match(/_(left|right)$/u)?.[1]; }

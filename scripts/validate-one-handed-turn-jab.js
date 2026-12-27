@@ -176,4 +176,28 @@ const straight = (/** @type {"left"|"right"} */ hand, /** @type {number} */ star
   runtime.destroy();
 }
 
+// bxmym: One-handed Flow. A mirrored final swing away from its turn becomes an
+// Any note (same time, cell, hand, eventId); toward-turn, vertical and two-handed stay.
+{
+  const flow = (/** @type {"left"|"right"} */ hand, /** @type {number} */ start, /** @type {number} */ placement, /** @type {number} */ direction, /** @type {string} */ eventId) => ({ start, type: "note", eventId, sourceEventIds: [`src-${eventId}`], hand, placement, requiresDirection: true, angleOffset: 0, direction });
+  const turn = /** @type {const} */ ({ turn: "right", startMs: 2000, endMs: 6000 });
+  // Two-handed right turn: left hand swings right (3). Right-only mirrors it to swing left (2).
+  const changed = [];
+  const [beat] = transformRuntimeBeats([flow("left", 9, 9, 3, "f9")], ["one_handed_right"], toMs, { laneTurns: [turn], laneChangeFinals: changed });
+  assert.deepEqual(beat, { start: 9, type: "note", eventId: "f9", sourceEventIds: ["src-f9"], hand: "right", placement: 10, requiresDirection: false, angleOffset: 0 }, "right-only: wrong-way Flow final becomes an Any note");
+  assert.deepEqual(changed, ["f9"]);
+  const [down] = transformRuntimeBeats([flow("left", 9, 9, 7, "f9")], ["one_handed_right"], toMs, { laneTurns: [turn] });
+  assert.equal(down.requiresDirection, false, "a diagonal away from the turn also becomes Any");
+  const [toward] = transformRuntimeBeats([flow("right", 9, 10, 3, "f9")], ["one_handed_right"], toMs, { laneTurns: [turn] });
+  assert.deepEqual([toward.direction, toward.requiresDirection], [3, true], "a swing toward the turn is kept");
+  const [up] = transformRuntimeBeats([flow("left", 9, 1, 0, "f9")], ["one_handed_right"], toMs, { laneTurns: [{ ...turn, turn: "left" }] });
+  assert.deepEqual([up.direction, up.requiresDirection], [0, true], "a vertical swing is kept");
+  const [early] = transformRuntimeBeats([flow("left", 9, 9, 3, "f9"), flow("left", 10, 9, 3, "f10")], ["one_handed_right"], toMs, { laneTurns: [turn] });
+  assert.deepEqual([early.direction, early.requiresDirection], [2, true], "only the final beat before the cut changes");
+  const [twoHands] = transformRuntimeBeats([flow("right", 9, 10, 2, "f9")], [], toMs, { laneTurns: [turn] });
+  assert.deepEqual([twoHands.direction, twoHands.requiresDirection], [2, true], "two hands: Flow finals are untouched");
+  const [noTurns] = transformRuntimeBeats([flow("left", 9, 9, 3, "f9")], ["one_handed_right"], toMs);
+  assert.deepEqual([noTurns.direction, noTurns.requiresDirection], [2, true], "no played turns: ordinary mirror");
+}
+
 console.log("one-handed turn jab: ok");
