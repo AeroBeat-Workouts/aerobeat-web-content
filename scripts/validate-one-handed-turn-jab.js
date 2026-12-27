@@ -179,13 +179,13 @@ const straight = (/** @type {"left"|"right"} */ hand, /** @type {number} */ star
 // bxmym: One-handed Flow. A mirrored final swing away from its turn becomes an
 // Any note (same time, cell, hand, eventId); toward-turn, vertical and two-handed stay.
 {
-  const flow = (/** @type {"left"|"right"} */ hand, /** @type {number} */ start, /** @type {number} */ placement, /** @type {number} */ direction, /** @type {string} */ eventId) => ({ start, type: "note", eventId, sourceEventIds: [`src-${eventId}`], hand, placement, requiresDirection: true, angleOffset: 0, direction });
+  const flow = (/** @type {"left"|"right"} */ hand, /** @type {number} */ start, /** @type {number} */ placement, /** @type {number} */ direction, /** @type {string} */ eventId) => ({ start, type: "note", hand, placement, requiresDirection: true, angleOffset: 0, direction }); // real Flow notes carry no eventId
   const turn = /** @type {const} */ ({ turn: "right", startMs: 2000, endMs: 6000 });
   // Two-handed right turn: left hand swings right (3). Right-only mirrors it to swing left (2).
   const changed = [];
   const [beat] = transformRuntimeBeats([flow("left", 9, 9, 3, "f9")], ["one_handed_right"], toMs, { laneTurns: [turn], laneChangeFinals: changed });
-  assert.deepEqual(beat, { start: 9, type: "note", eventId: "f9", sourceEventIds: ["src-f9"], hand: "right", placement: 10, requiresDirection: false, angleOffset: 0 }, "right-only: wrong-way Flow final becomes an Any note");
-  assert.deepEqual(changed, ["f9"]);
+  assert.deepEqual(beat, { start: 9, type: "note", hand: "right", placement: 10, requiresDirection: false, angleOffset: 0 }, "right-only: wrong-way Flow final becomes an Any note");
+  assert.deepEqual(changed, ["9"], "Flow finals are keyed by start beat");
   const [down] = transformRuntimeBeats([flow("left", 9, 9, 7, "f9")], ["one_handed_right"], toMs, { laneTurns: [turn] });
   assert.equal(down.requiresDirection, false, "a diagonal away from the turn also becomes Any");
   const [toward] = transformRuntimeBeats([flow("right", 9, 10, 3, "f9")], ["one_handed_right"], toMs, { laneTurns: [turn] });

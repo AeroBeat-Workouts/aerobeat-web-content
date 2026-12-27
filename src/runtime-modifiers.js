@@ -75,7 +75,7 @@ export function retainOneHandedTimedEvents(resolvedEvents, modifierIds) {
  * @param {Beat[]} beats
  * @param {readonly string[]} modifiers
  * @param {(beat: number) => number} [beatToTimelineMs]
- * @param {{cameraFlow?: boolean, nearHandExempt?: ReadonlySet<Beat>, laneTurns?: readonly LaneTurn[], laneChangeFinals?: string[]}} [context] laneChangeFinals receives the eventId of each lane-change final hook changed.
+ * @param {{cameraFlow?: boolean, nearHandExempt?: ReadonlySet<Beat>, laneTurns?: readonly LaneTurn[], laneChangeFinals?: string[]}} [context] laneChangeFinals receives the eventId of each lane-change final hook changed, or the start beat of each Flow final made Any.
  * @returns {Beat[]}
  */
 export function transformRuntimeBeats(beats, modifiers, beatToTimelineMs, context = {}) {
