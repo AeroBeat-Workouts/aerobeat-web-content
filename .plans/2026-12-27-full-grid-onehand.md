@@ -8,6 +8,8 @@ Branch: fix/06f3-full-grid-onehand
 Goal round cap: Maximum safe integer
 
 ## Current decision and next check
+As of 6:06 PM ET: hold Chip for4e22's installed check until its release. All three missing supplier histories (audio/gameplay/UI) are transferred and hash-verified; repair script cb271acff is pushed. Seated installed stereo passed on77a2f6e4f; desktop timed out scrolling to a comfort toggle, after reaching Preview. Overall installed Seated is incomplete. Full-grid build was still queued when the handoff arrived; its queue and downstream checks were cancelled and exact PIDs verified gone. Next after release: real repaired build and four full-grid runs, plus inspect desktop failure artifact/control state before any helper fix. Detailed diagnosis is in Assembly .plans/2026-12-27-fullgrid-build-diagnosis.md.
+
 Derrick approved full-grid one-handed charts through bb75 at 4:44 PM ET December 27: keep each retained note's original column and direction, with conflict safeguards and reach limits. Begin on installed content e447a7b; publisher will confirm whether the queued grip/portrait changes use a newer supplier. Next check: the production composer retains all four authored columns and cut directions for LEFT and RIGHT while assigning only the chosen hand. Existing 400 ms recovery and duplicate-demand reduction must remain.
 
 bb75 confirmed at 4:47 PM ET: keep existing wrong-way turn-final safety exceptions (Flow Any and Boxing jab are approved designs). Every other retained note keeps its authored column and direction. Keep recovery, hazard-thinning and reach rules. Publisher confirms content e447a7b and gameplay 2b50f1cfbda6fe61a96fa666700c3c3b54184b05 in the grip parent; no content rebase is needed.
