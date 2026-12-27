@@ -354,15 +354,15 @@ export async function composeRuntimeVariant(base, requestedModifiers, packageId,
       }
     }
   }
-  const nearHandApplied = cameraFlow && !modifiers.some((id) => id === "one_handed_left" || id === "one_handed_right") && beats.some((beat) => beat.type === "note" && !nearHandExempt.has(beat) && ((beat.hand === "left" && Number(beat.placement) % 4 === 3) || (beat.hand === "right" && Number(beat.placement) % 4 === 0)));
-  const unmodified = !nearHandApplied && modifiers.length === base.modifierIds.length && modifiers.every((id, index) => id === base.modifierIds[index]);
-  if (unmodified && !laneTurns) return base;
-  const playedContext = nearHandApplied ? { playedInputKind: "camera" } : {};
+  let nearHandApplied = false;
   /** @type {string[]} */
   const laneChangeFinals = [];
-  beats = transformRuntimeBeats(beats, modifiers, variantTiming.get(base), { cameraFlow, nearHandExempt, laneTurns, laneChangeFinals });
-  // Turns that change no final leave an unmodified chart as it was.
+  beats = transformRuntimeBeats(beats, modifiers, variantTiming.get(base), { cameraFlow, nearHandExempt, laneTurns, laneChangeFinals,
+    onNearHandApplied: () => { nearHandApplied = true; } });
+  // A blocked remap alone must not change the played chart identity.
+  const unmodified = !nearHandApplied && modifiers.length === base.modifierIds.length && modifiers.every((id, index) => id === base.modifierIds[index]);
   if (unmodified && !laneChangeFinals.length) return base;
+  const playedContext = nearHandApplied ? { playedInputKind: "camera" } : {};
   // Changed lane-change finals change the played chart, so they bind the composite identity.
   const turnContext = laneChangeFinals.length ? { laneChangeFinals: laneChangeFinals.sort() } : {};
   chartCopy.beats = beats;

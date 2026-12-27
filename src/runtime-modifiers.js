@@ -68,6 +68,52 @@ export function retainOneHandedTimedEvents(resolvedEvents, modifierIds) {
 
 /** @typedef {Record<string, unknown>} Beat */
 
+/** @param {Beat} note */
+function swingLine(note) {
+  if (!note.requiresDirection) return null;
+  const cell = Number(note.placement);
+  if (note.direction === 2 || note.direction === 3) return { axis: "row", index: Math.floor(cell / 4) };
+  if (note.direction === 0 || note.direction === 1) return { axis: "column", index: cell % 4 };
+  return null;
+}
+
+/** @param {Beat[]} beats @param {ReadonlySet<Beat>} [exempt] */
+function applyCameraHands(beats, exempt) {
+  /** @type {Map<unknown, Beat[]>} */
+  const chords = new Map();
+  for (const note of beats) {
+    if (note.type !== "note") continue;
+    const chord = chords.get(note.start) ?? [];
+    chord.push(note);
+    chords.set(note.start, chord);
+  }
+  let changed = false;
+  for (const chord of chords.values()) {
+    const moves = new Set(chord.filter(note => !exempt?.has(note) &&
+      ((note.hand === "left" && Number(note.placement) % 4 === 3) ||
+       (note.hand === "right" && Number(note.placement) % 4 === 0))));
+    // Swaps are safe. Only a stationary opposite hand can block a move.
+    // In larger chords a blocked note can itself block another move.
+    const fixed = chord.filter(note => !moves.has(note));
+    for (const other of fixed) {
+      const line = swingLine(other);
+      if (!line) continue;
+      for (const note of moves) {
+        const target = swingLine(note);
+        if (note.hand !== other.hand && target && target.axis === line.axis && target.index !== line.index) {
+          moves.delete(note);
+          fixed.push(note);
+        }
+      }
+    }
+    for (const note of moves) {
+      note.hand = note.hand === "left" ? "right" : "left";
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 /**
  * Operates only on mutable copies of already validated beats. Mirror is applied
  * first; the selected physical hand wins after reflection. Accessibility removes
@@ -75,7 +121,7 @@ export function retainOneHandedTimedEvents(resolvedEvents, modifierIds) {
  * @param {Beat[]} beats
  * @param {readonly string[]} modifiers
  * @param {(beat: number) => number} [beatToTimelineMs]
- * @param {{cameraFlow?: boolean, nearHandExempt?: ReadonlySet<Beat>, laneTurns?: readonly LaneTurn[], laneChangeFinals?: string[]}} [context] laneChangeFinals receives the eventId of each lane-change final hook changed, or the start beat of each Flow final made Any.
+ * @param {{cameraFlow?: boolean, nearHandExempt?: ReadonlySet<Beat>, onNearHandApplied?: () => void, laneTurns?: readonly LaneTurn[], laneChangeFinals?: string[]}} [context] laneChangeFinals receives the eventId of each lane-change final hook changed, or the start beat of each Flow final made Any.
  * @returns {Beat[]}
  */
 export function transformRuntimeBeats(beats, modifiers, beatToTimelineMs, context = {}) {
@@ -85,12 +131,7 @@ export function transformRuntimeBeats(beats, modifiers, beatToTimelineMs, contex
   // Physical One-handed always wins. This changes only the hand, never the
   // authored cell, direction or timing. No blanket simultaneous-pair exemption:
   // intentional musical swings are identified by exact retained trace beats.
-  if (context.cameraFlow && !hand) for (const beat of beats) {
-    if (beat.type !== "note" || context.nearHandExempt?.has(beat)) continue;
-    const column = Number(beat.placement) % 4;
-    if (beat.hand === "left" && column === 3) beat.hand = "right";
-    else if (beat.hand === "right" && column === 0) beat.hand = "left";
-  }
+  if (context.cameraFlow && !hand && applyCameraHands(beats, context.nearHandExempt)) context.onNearHandApplied?.();
   if (seated || hand) {
     // Upper-body knee cues live outside beats; do not reinterpret old leg beats.
     beats = beats.filter((beat) => !/^(knee_|squat$|weave_|obstacle$|bomb$)/u.test(String(beat.type)));

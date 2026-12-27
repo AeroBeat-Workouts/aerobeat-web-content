@@ -1,5 +1,6 @@
 // @ts-check
 import assert from "node:assert/strict";
+import "./validate-camera-flow-chords.js";
 import { canonicalJson, convertDifficulty, deriveBeatSaberSpawnTiming, prefixedSha256, validateAuthoredPackage } from "@aerobeat/web-content-authoring";
 import { composeRuntimeVariant, createAeroContentRuntime, validateRuntimePackage } from "../src/index.js";
 
@@ -12,6 +13,13 @@ const audio = new TextEncoder().encode("synthetic camera nearhand audio");
 const { createHash } = await import("node:crypto");
 const audioContentHash = `sha256:${createHash("sha256").update(audio).digest("hex")}`;
 const options = { difficulty: /** @type {const} */ ("Easy"), songToken: "camera-nearhand", songName: "Camera nearhand fixture", bpm: 120, noteJumpMovementSpeed: 10, noteJumpStartBeatOffset: 0, spawnTiming: deriveBeatSaberSpawnTiming(120, 10, 0), sourceProvider: "synthetic", sourceId: "camera-nearhand", sourceVersionHash: "0".repeat(40), sourceInfoFormat: /** @type {const} */ ("v2"), sourceInfoVersion: "2.1.0", sourceInfoHash: `sha256:${"0".repeat(64)}`, sourceDifficultyPath: "Easy.dat", sourceBeatmapFormat: /** @type {const} */ ("v3"), sourceBeatmapVersion: "3.3.0", sourceDifficultyHash: `sha256:${"0".repeat(64)}`, notePalette: null, audioPath: "song.ogg", audioContentHash };
+const blocked = await convertDifficulty({ ...source, colorNotes: [note(4, "left", 2, 0), note(8, "right", 2, 1)] }, options);
+const blockedPackage = await validateRuntimePackage(blocked.package);
+const blockedFlow = blockedPackage.variants.find((variant) => variant.mode === "flow");
+assert.ok(blockedFlow);
+assert.deepEqual(blocked.package.charts.find((chart) => chart.mode === "flow").beats.map(({ placement, hand }) => [placement, hand]), [[4, "left"], [8, "right"]]);
+assert.equal(await composeRuntimeVariant(blockedFlow, [], blockedPackage.packageId, { inputKind: "camera" }), blockedFlow, "a blocked move alone must not change authored identity or ranking");
+
 const converted = await convertDifficulty(source, options);
 const normal = await convertDifficulty(source, { ...options, difficulty: "Normal", sourceDifficultyPath: "Normal.dat" });
 const easyPackage = await selectedFixture(converted.package);
