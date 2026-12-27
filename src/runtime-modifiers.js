@@ -119,7 +119,17 @@ export function transformRuntimeBeats(beats, modifiers, beatToTimelineMs, contex
       mirrorBeat(beat);
       context.laneChangeFinals?.push(String(beat.eventId ?? beat.start));
     }
-    return beats;
+    // 83k2a: a two-handed Flow lane-change final that swings both hands toward the
+    // turn across two columns keeps only the outer column (the one at the turn edge).
+    const dropped = new Set();
+    for (const { notes, turn } of flowTurnSwings(beats, context.laneTurns, beatToTimelineMs)) {
+      const columns = notes.map((beat) => Number(beat.placement) % 4);
+      const outer = turn === "right" ? Math.max(...columns) : Math.min(...columns);
+      const kept = notes.filter((beat) => Number(beat.placement) % 4 === outer);
+      if (kept.length === notes.length || !["left", "right"].every((side) => kept.some((beat) => beat.hand === side))) continue;
+      for (const beat of notes) if (!kept.includes(beat)) { dropped.add(beat); context.laneChangeFinals?.push(String(beat.eventId ?? beat.start)); }
+    }
+    return dropped.size ? beats.filter((beat) => !dropped.has(beat)) : beats;
   }
   if (!beatToTimelineMs) throw dataError("runtime_modifier_timing_required", "One-handed composition requires the original validated variant with song timing");
   // Canonical tie-breaking is independent of input event order. Simultaneous
@@ -176,7 +186,7 @@ function wrongWayLaneChangeFinals(beats, laneTurns, beatToTimelineMs) {
     return (entry === "left" || entry === "right") && entry !== turn;
   }).map(({ beat }) => beat);
 }
-/** Flow finals whose swing has a sideways part away from the turn (Beat Saber cut directions). */
+/** Sideways part of a Flow swing (Beat Saber cut directions). */
 const FLOW_SIDE = Object.freeze({ 2: "left", 3: "right", 4: "left", 5: "right", 6: "left", 7: "right" });
 /** @param {readonly Beat[]} beats @param {readonly LaneTurn[]} laneTurns @param {(beat: number) => number} beatToTimelineMs @returns {Beat[]} */
 function wrongWayFlowFinals(beats, laneTurns, beatToTimelineMs) {
@@ -205,6 +215,23 @@ function laneChangeFinals(beats, laneTurns, beatToTimelineMs) {
     for (const beat of beats) if (beatToTimelineMs(Number(beat.start)) === last) finals.push({ beat, turn: cue.turn });
   }
   return finals;
+}
+/**
+ * Two-handed Flow finals swinging toward their turn: every note at the final time
+ * is a directional Flow note whose sideways part points at the turn, and both hands play.
+ * @param {readonly Beat[]} beats @param {readonly LaneTurn[]} laneTurns @param {(beat: number) => number} beatToTimelineMs
+ * @returns {{notes: Beat[], turn: 'left' | 'right'}[]}
+ */
+function flowTurnSwings(beats, laneTurns, beatToTimelineMs) {
+  const byTime = new Map();
+  for (const { beat, turn } of laneChangeFinals(beats, laneTurns, beatToTimelineMs)) {
+    const key = beatToTimelineMs(Number(beat.start));
+    const entry = byTime.get(key) ?? { notes: [], turn, ok: true };
+    if (beat.type === "note" && beat.requiresDirection === true && FLOW_SIDE[/** @type {keyof typeof FLOW_SIDE} */ (Number(beat.direction))] === turn) entry.notes.push(beat);
+    else entry.ok = false;
+    byTime.set(key, entry);
+  }
+  return [...byTime.values()].filter((entry) => entry.ok && entry.notes.some((beat) => beat.hand === "left") && entry.notes.some((beat) => beat.hand === "right"));
 }
 /** @param {Beat} beat */
 function handOf(beat) { return beat.hand ?? String(beat.type).match(/_(left|right)$/u)?.[1]; }

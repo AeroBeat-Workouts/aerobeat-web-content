@@ -200,4 +200,23 @@ const straight = (/** @type {"left"|"right"} */ hand, /** @type {number} */ star
   assert.deepEqual([noTurns.direction, noTurns.requiresDirection], [2, true], "no played turns: ordinary mirror");
 }
 
+// 83k2a: two hands, a Flow lane-change final swinging toward the turn across two
+// columns keeps only the outer column (both hands still play).
+{
+  const flow = (/** @type {"left"|"right"} */ hand, /** @type {number} */ start, /** @type {number} */ placement, /** @type {number} */ direction) => ({ start, type: "note", hand, placement, requiresDirection: true, angleOffset: 0, direction });
+  const right = /** @type {const} */ ({ turn: "right", startMs: 2000, endMs: 6000 }), left = /** @type {const} */ ({ ...right, turn: "left" });
+  const pair = (/** @type {number} */ d, /** @type {number[]} */ cells) => [flow("right", 9, cells[0], d), flow("left", 9, cells[1], d), flow("right", 9, cells[2], d), flow("left", 9, cells[3], d)];
+  const changed = [];
+  const outR = transformRuntimeBeats([flow("left", 6, 4, 1), ...pair(3, [6, 10, 7, 11])], [], toMs, { laneTurns: [right], laneChangeFinals: changed });
+  assert.deepEqual(outR.map((b) => [b.hand, b.placement]), [["left", 4], ["right", 7], ["left", 11]], "right turn keeps column 3 for both hands");
+  assert.deepEqual(changed, ["9", "9"]);
+  const outL = transformRuntimeBeats(pair(2, [5, 9, 4, 8]), [], toMs, { laneTurns: [left] });
+  assert.deepEqual(outL.map((b) => b.placement).sort(), [4, 8], "left turn keeps column 0");
+  assert.deepEqual(new Set(outL.map((b) => b.hand)).size, 2, "both hands still play");
+  const one = pair(3, [6, 10, 7, 11]).slice(2);
+  assert.equal(transformRuntimeBeats(one, [], toMs, { laneTurns: [right] }).length, 2, "already one column: unchanged");
+  assert.equal(transformRuntimeBeats(pair(2, [6, 10, 7, 11]), [], toMs, { laneTurns: [right] }).length, 4, "swing away from the turn: unchanged");
+  assert.equal(transformRuntimeBeats(pair(3, [6, 10, 7, 11]), [], toMs).length, 4, "no played turns: unchanged");
+}
+
 console.log("one-handed turn jab: ok");
