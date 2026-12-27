@@ -1245,6 +1245,8 @@ async function verifyRuntimeAccessibility() {
     await instance.selectVariant(base.variantId);
     const defaults = instance.getSnapshot();
     const defaultBytes = canonical(defaults.resolvedEvents.map((event) => event.authoredBeat));
+    await instance.selectVariant(base.variantId, { modifierIds: ["mirror"] });
+    const mirrored = instance.getSnapshot();
     const identities = new Set([base.scoreIdentityHash.value]);
     for (const modifierIds of [["seated"], ["one_handed_left"], ["one_handed_right"], ["mirror"], ["seated", "one_handed_left"], ["seated", "one_handed_right"], ["mirror", "one_handed_left"], ["mirror", "one_handed_right"], ["mirror", "seated", "one_handed_left"], ["mirror", "seated", "one_handed_right"]]) {
       await instance.selectVariant(base.variantId, { modifierIds });
@@ -1283,10 +1285,25 @@ async function verifyRuntimeAccessibility() {
         for (const beat of beats) {
           if (base.mode === "flow") {
             assert.equal(beat.hand, hand, "mirror must not reverse the final selected physical hand");
-            assert.equal(beat.placement % 4, hand === "left" ? 1 : 2);
+            if (modifierIds.includes("seated")) assert.equal(beat.placement % 4, hand === "left" ? 1 : 2);
           } else {
             assert.ok(beat.type.endsWith(`_${hand}`), "punch side follows selected physical hand");
-            assert.equal(beat.spatialTarget.targetCell % 4, hand === "left" ? 1 : 2);
+            if (modifierIds.includes("seated")) assert.equal(beat.spatialTarget.targetCell % 4, hand === "left" ? 1 : 2);
+          }
+        }
+        if (!modifierIds.includes("seated")) {
+          const reference = modifierIds.includes("mirror") ? mirrored : defaults;
+          for (const event of selected.resolvedEvents) {
+            const original = reference.resolvedEvents.find((entry) => entry.centerTimestampMs === event.centerTimestampMs).authoredBeat;
+            const expected = structuredClone(original);
+            if (expected.hand !== undefined) expected.hand = hand;
+            expected.type = expected.type.replace(/_(left|right)$/u, `_${hand}`);
+            assert.equal(canonical(event.authoredBeat), canonical(expected), `${base.mode}/${hand}: only the hand changes, including opposite-hand spatial entry, direction and angle`);
+          }
+          if (base.mode === "flow") {
+            assert.equal(beats.length, 12, "all separated notes survive full-grid reassignment");
+            assert.deepEqual([...new Set(beats.map((beat) => beat.placement % 4))].sort(), [0, 1, 2, 3], "both selected hands retain all four columns");
+            assert.deepEqual([...new Set(beats.map((beat) => Math.floor(beat.placement / 4)))].sort(), [0, 1, 2], "all authored rows remain available");
           }
         }
         for (let index = 1; index < selected.resolvedEvents.length; index += 1) assert.ok(selected.resolvedEvents[index].centerTimestampMs - selected.resolvedEvents[index - 1].centerTimestampMs >= 400);
