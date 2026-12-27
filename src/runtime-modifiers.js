@@ -138,13 +138,14 @@ export function transformRuntimeBeats(beats, modifiers, beatToTimelineMs, contex
     if (hand) beats = beats.filter((beat) => !["guard", "arc", "burst"].includes(String(beat.type)));
     for (const beat of beats) {
       if (hand) {
-        const oldHand = beat.hand ?? (String(beat.type).endsWith("_left") ? "left" : "right");
-        if (oldHand !== hand) mirrorBeat(beat);
+        // Reassign the controller, not the authored target or swing.
         if (beat.hand !== undefined) beat.hand = hand;
         beat.type = String(beat.type).replace(/_(left|right)$/u, `_${hand}`);
       }
-      const mapCell = (/** @type {number} */ cell) => (seated ? 4 : Math.floor(cell / 4) * 4) + (hand ? (hand === "left" ? 1 : 2) : cell % 4 < 2 ? 1 : 2);
-      remapTargets(beat, mapCell);
+      if (seated) {
+        const mapCell = (/** @type {number} */ cell) => 4 + (hand ? (hand === "left" ? 1 : 2) : cell % 4 < 2 ? 1 : 2);
+        remapTargets(beat, mapCell);
+      }
     }
   }
   if (!hand) {
@@ -174,7 +175,7 @@ export function transformRuntimeBeats(beats, modifiers, beatToTimelineMs, contex
   }
   if (!beatToTimelineMs) throw dataError("runtime_modifier_timing_required", "One-handed composition requires the original validated variant with song timing");
   // Canonical tie-breaking is independent of input event order. Simultaneous
-  // Boxing lineage becomes one target, not two hits at the same location.
+  // Boxing lineage joins one retained authored target, not concurrent hits.
   const ordered = beats.map((beat) => ({ beat, key: canonicalJson(beat), time: beatToTimelineMs(Number(beat.start)) }))
     .sort((a, b) => a.time - b.time || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   const merged = [];
@@ -194,8 +195,8 @@ export function transformRuntimeBeats(beats, modifiers, beatToTimelineMs, contex
     result.push(beat);
     availableAt = beatToTimelineMs(Number(beat.end ?? beat.start)) + 400;
   }
-  // ppbpj: a lane-change final hook must swing toward its turn. One-handed
-  // mirroring (or a chart hook) can point it away; make it a jab of the chosen
+  // ppbpj: a lane-change final hook must swing toward its turn. An authored
+  // hook or explicit Mirror can point it away; make it a jab of the chosen
   // hand at the same time with the same eventId/lineage.
   for (const beat of wrongWayLaneChangeFinals(result, context.laneTurns ?? [], beatToTimelineMs)) {
     turnHookToJab(beat);
@@ -279,8 +280,7 @@ function handOf(beat) { return beat.hand ?? String(beat.type).match(/_(left|righ
 /** @param {Beat} beat */
 function isPunchOrFlow(beat) { return beat.type === "note" || /^(straight|hook|uppercut)_(left|right)$/u.test(String(beat.type)); }
 /**
- * Hook -> straight of the same hand, keeping its cell (the one-handed pass
- * moves it to the chosen hand's column). A straight has no inward swing
+ * Hook -> straight of the same hand, keeping its cell. A straight has no inward swing
  * direction and qualifies semantically.
  * @param {Beat} beat
  */
