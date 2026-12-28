@@ -1042,7 +1042,8 @@ async function verifyCombinedOneHandedRecovery(denseCues) {
   const sourceBytes = JSON.stringify([paired, jointCues, denseCues]);
   const instance = createAeroContentRuntime();
   await instance.loadPackage({ package: paired, assets: [{ path: "song.ogg", bytes: audioBytes }] });
-  await instance.selectVariant(noKneeChart.chartId, { modifierIds: ["one_handed_left"] });
+  // Seated places both fixture hooks on the selected side so both recovery anchors survive.
+  await instance.selectVariant(noKneeChart.chartId, { modifierIds: ["seated", "one_handed_left"] });
   const snapshot = instance.getSnapshot();
   const snapshotBytes = JSON.stringify(snapshot);
   const note = snapshot.resolvedEvents.find((event) => event.centerTimestampMs === 10500);
@@ -1371,7 +1372,9 @@ async function verifyRuntimeAccessibility() {
     for (const base of denseRuntime.getSnapshot().variants) for (const hand of ["left", "right"]) {
       await denseRuntime.selectVariant(base.variantId, { modifierIds: [`one_handed_${hand}`] });
       const events = denseRuntime.getSnapshot().resolvedEvents;
-      assert.deepEqual(events.map((event) => event.authoredBeat.start), expectedStarts, `${base.mode}/${hand}: thinning uses ${segmented ? "anchor, tempo segments and stops" : "exact 400ms inclusive boundary"}`);
+      // Index 3 is a right-side hook. Left skips it before thinning, freeing index 4.
+      const retainedStarts = base.mode === "boxing" && hand === "left" ? (segmented ? [1, 2.5, 3.5, 4] : [0, 1, 2.4]) : expectedStarts;
+      assert.deepEqual(events.map((event) => event.authoredBeat.start), retainedStarts, `${base.mode}/${hand}: thinning uses ${segmented ? "anchor, tempo segments and stops" : "exact 400ms inclusive boundary"}`);
       if (base.mode === "boxing") {
         assert.equal(events[0].eventId, "dense-0", "first canonical simultaneous event wins");
         assert.deepEqual([...events[0].authoredBeat.sourceEventIds], ["dense-source-0", "dense-source-1"], "simultaneous Boxing lineage is a sorted union rather than silently lost");

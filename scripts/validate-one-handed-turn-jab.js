@@ -27,18 +27,9 @@ const jab = (/** @type {"left"|"right"} */ hand, /** @type {ReturnType<typeof ho
   return { ...from, type: `straight_${hand}`, spatialTarget: { ...target, sourceCell: -1, qualificationMs: 100, semanticQualification: "straight" } };
 };
 
-// Without played lane turns, only the hand suffix changes: geometry and swing
-// stay authored, including bsgen turn hooks. There is no automatic mirror.
-{
-  const [beat] = transformRuntimeBeats([hook("left", 8, "chart-boxing:event:4", ["note-004"])], ["one_handed_right"], toMs);
-  assert.deepEqual(beat, chosenHook("right", hook("left", 8, "chart-boxing:event:4", ["note-004"])), "non-turn hook_left keeps its target and rightward entry");
-  const [other] = transformRuntimeBeats([hook("right", 8, "chart-boxing:event:5", ["note-005"])], ["one_handed_left"], toMs);
-  assert.deepEqual(other, chosenHook("left", hook("right", 8, "chart-boxing:event:5", ["note-005"])), "non-turn hook_right keeps its target and leftward entry");
-}
-{
-  const [beat] = transformRuntimeBeats([rightTurn()], ["one_handed_right"], toMs);
-  assert.deepEqual(beat, chosenHook("right", rightTurn()), "no lane turns: a bsgen turn hook only changes its hand suffix");
-}
+// 4hx67: the played target decides, even for a bsgen turn hook.
+assert.deepEqual(transformRuntimeBeats([rightTurn()], ["one_handed_right"], toMs), []);
+assert.deepEqual(transformRuntimeBeats([leftTurn()], ["one_handed_left"], toMs), []);
 // No One-handed: turn hooks are untouched.
 assert.deepEqual(transformRuntimeBeats([rightTurn()], ["seated"], toMs), [{ ...rightTurn(), spatialTarget: { ...rightTurn().spatialTarget } }]);
 assert.deepEqual(transformRuntimeBeats([rightTurn()], [], toMs), [rightTurn()]);
@@ -59,44 +50,54 @@ const straight = (/** @type {"left"|"right"} */ hand, /** @type {number} */ star
   assert.deepEqual(out[1], jab("right", hook("right", 9, "chart:event:9", ["note-009"])), "right-only: authored wrong-way final becomes a straight_right jab");
   assert.deepEqual(transformRuntimeBeats(beats(), ["one_handed_right"], toMs)[1], hook("right", 9, "chart:event:9", ["note-009"]), "without played turns, the hook stays authored");
 }
-// Right-only, left turn: opposite-hand hook_left retains entry=right -> jab.
-{
-  const out = transformRuntimeBeats([hook("left", 9, "chart:event:9", ["note-009"])], ["one_handed_right"], toMs, { laneTurns: [left] });
-  assert.deepEqual(out[0], jab("right", hook("left", 9, "chart:event:9", ["note-009"])), "right-only: opposite-hand authored wrong-way final becomes a straight_right jab");
+for (const hand of /** @type {const} */ (["left", "right"])) {
+  const other = hand === "left" ? "right" : "left";
+  const mods = [`one_handed_${hand}`];
+  const impossible = () => hook(other, 9, "a", ["dropped"]);
+  const valid = () => hook(hand, 9, "b", ["kept"]);
+  for (let cell = 0; cell < 12; cell++) {
+    const beat = valid();
+    beat.spatialTarget.targetCell = cell;
+    const sameSide = (cell % 4 < 2 ? "left" : "right") === hand;
+    assert.deepEqual(transformRuntimeBeats([structuredClone(beat)], mods, toMs), sameSide ? [beat] : [], `${hand}: hook cell ${cell}`);
+  }
+  assert.deepEqual(transformRuntimeBeats([impossible()], mods, toMs), []);
+  assert.deepEqual(transformRuntimeBeats([chosenHook(hand, impossible())], mods, toMs), [], "matching suffix cannot rescue an opposite target");
+  assert.deepEqual(transformRuntimeBeats([chosenHook(other, valid())], mods, toMs), [valid()], "matching target survives reassignment");
+  assert.deepEqual(transformRuntimeBeats([impossible(), valid()], mods, toMs), [valid()], "dropped hook cannot win a tie or contribute lineage");
+  for (const type of ["straight", "uppercut"]) {
+    const strike = { ...straight(other, 9.25, "cross"), type: `${type}_${other}` };
+    assert.deepEqual(transformRuntimeBeats([impossible(), strike], mods, toMs), [{ ...strike, type: `${type}_${hand}` }], "dropped hook cannot suppress a cross-body punch during recovery");
+  }
+  for (const turn of [left, right]) {
+    assert.deepEqual(transformRuntimeBeats([impossible()], mods, toMs, { laneTurns: [turn] }), [], "an impossible final is never converted to a jab");
+    assert.deepEqual(transformRuntimeBeats([valid()], mods, toMs, { laneTurns: [turn] }), [turn.turn === hand ? jab(hand, valid()) : valid()]);
+  }
 }
-// Opposite-hand hook_right entry=left before a RIGHT turn still opposes the
-// turn after reassignment to LEFT, and jabs without moving its authored target.
 {
-  const out = transformRuntimeBeats([hook("right", 9, "chart:event:9", ["note-009"])], ["one_handed_left"], toMs, { laneTurns: [right] });
-  assert.deepEqual(out[0], jab("left", hook("right", 9, "chart:event:9", ["note-009"])));
-}
-// A toward-turn final keeps its authored geometry and entry despite reassignment.
-{
-  assert.deepEqual(transformRuntimeBeats([hook("left", 9, "e9", ["n9"])], ["one_handed_right"], toMs, { laneTurns: [right] }), [chosenHook("right", hook("left", 9, "e9", ["n9"]))], "authored entry=right before a right turn stays a hook");
-  assert.deepEqual(transformRuntimeBeats([hook("right", 9, "e9", ["n9"])], ["one_handed_left"], toMs, { laneTurns: [left] }), [chosenHook("left", hook("right", 9, "e9", ["n9"]))], "authored entry=left before a left turn stays a hook");
   assert.deepEqual(transformRuntimeBeats([hook("left", 9, "e9", ["n9"])], ["mirror", "one_handed_right"], toMs, { laneTurns: [right] }), [jab("right", hook("right", 9, "e9", ["n9"]))], "explicit Mirror changes the retained direction before wrong-way correction");
 }
 // Only THE final: an earlier wrong-way hook, a hook after the cut, and a hook
 // before the 6 s lookback keep their authored swing and target.
 {
   const beats = () => [hook("right", 1, "early", ["n1"]), hook("right", 6, "mid", ["n6"]), straight("left", 9, "final"), hook("right", 13, "after", ["n13"])];
-  const out = transformRuntimeBeats(beats(), ["one_handed_left"], toMs, { laneTurns: [{ turn: "right", startMs: 3000, endMs: 5000 }] });
-  assert.deepEqual(out, beats().map((beat) => ({ ...beat, type: beat.type.replace(/_right$/u, "_left") })), "non-finals only change the hand suffix; a straight final stays a straight");
-  const stale = transformRuntimeBeats([hook("right", 2, "old", ["n2"])], ["one_handed_left"], toMs, { laneTurns: [{ turn: "right", startMs: 10000, endMs: 12000 }] });
-  assert.deepEqual(stale[0], chosenHook("left", hook("right", 2, "old", ["n2"])), "a hook older than the 6 s lookback is not a lane-change final");
+  const out = transformRuntimeBeats(beats(), ["one_handed_right"], toMs, { laneTurns: [{ turn: "right", startMs: 3000, endMs: 5000 }] });
+  assert.deepEqual(out, beats().map((beat) => ({ ...beat, type: beat.type.replace(/_left$/u, "_right") })), "non-finals retain their swing; a straight final stays a straight");
+  const stale = transformRuntimeBeats([hook("right", 2, "old", ["n2"])], ["one_handed_right"], toMs, { laneTurns: [{ turn: "right", startMs: 10000, endMs: 12000 }] });
+  assert.deepEqual(stale[0], hook("right", 2, "old", ["n2"]), "a hook older than the 6 s lookback is not a lane-change final");
 }
 // Previous cut bounds the next turn's lookback; each turn has its own final.
 {
   const beats = [hook("right", 4, "t1", ["n4"]), hook("right", 12, "t2", ["n12"])];
-  const out = transformRuntimeBeats(beats, ["one_handed_left"], toMs, { laneTurns: [{ turn: "right", startMs: 1000, endMs: 3000 }, { turn: "left", startMs: 4000, endMs: 7000 }] });
-  assert.deepEqual(out, [jab("left", hook("right", 4, "t1", ["n4"])), chosenHook("left", hook("right", 12, "t2", ["n12"]))], "right-turn final jabs; the next final retains its authored leftward swing");
+  const out = transformRuntimeBeats(beats, ["one_handed_right"], toMs, { laneTurns: [{ turn: "right", startMs: 1000, endMs: 3000 }, { turn: "left", startMs: 4000, endMs: 7000 }] });
+  assert.deepEqual(out, [jab("right", hook("right", 4, "t1", ["n4"])), hook("right", 12, "t2", ["n12"])], "right-turn final jabs; the next final retains its authored leftward swing");
 }
 // Bsgen IDs do not override played direction: toward-turn stays a hook; an
 // authored wrong-way swing still becomes a jab, regardless of its ID.
 {
   const make = () => hook("left", 9, "rulebook-turn:0:c:right", ["rulebook-turn:m"]);
-  assert.deepEqual(transformRuntimeBeats([make()], ["one_handed_right"], toMs, { laneTurns: [right] }), [chosenHook("right", make())]);
-  assert.deepEqual(transformRuntimeBeats([make()], ["one_handed_right"], toMs, { laneTurns: [left] }), [jab("right", make())]);
+  assert.deepEqual(transformRuntimeBeats([make()], ["one_handed_left"], toMs, { laneTurns: [right] }), [make()]);
+  assert.deepEqual(transformRuntimeBeats([make()], ["one_handed_left"], toMs, { laneTurns: [left] }), [jab("left", make())]);
 }
 // 9yzke two-handed: a wrong-way lane-change final hook moves to the other hand
 // (mirrorBeat: hand, type, cell, direction), same time and eventId/lineage.
@@ -131,8 +132,8 @@ const straight = (/** @type {"left"|"right"} */ hand, /** @type {number} */ star
   const audioHash = createHash("sha256").update(audio).digest("hex");
   const pkg = structuredClone(fixture.package);
   pkg.song.audio = { filePath: "song.ogg", contentHash: `sha256:${audioHash}` };
-  // Keep the fixture's no-entry-cell hook shape; One-handed must now preserve
-  // every authored target/subcell and swing without relying on a column remap.
+  // Keep the fixture's no-entry-cell hook shape. Retained hooks preserve their
+  // authored target/subcells and swing without relying on a column remap.
   const chart = pkg.charts.find((entry) => entry.mode === "boxing");
   for (const beat of chart.beats) beat.spatialTarget.sourceCell = -1;
   chart.prototype.contentHash = `sha256:${createHash("sha256").update(canonicalJson({ beats: chart.beats, sourceHash: chart.prototype.sourceHash, rulesetId: chart.prototype.rulesetId })).digest("hex")}`;

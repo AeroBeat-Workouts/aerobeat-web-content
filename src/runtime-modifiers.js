@@ -174,6 +174,13 @@ export function transformRuntimeBeats(beats, modifiers, beatToTimelineMs, contex
     return dropped.size ? beats.filter((beat) => !dropped.has(beat)) : beats;
   }
   if (!beatToTimelineMs) throw dataError("runtime_modifier_timing_required", "One-handed composition requires the original validated variant with song timing");
+  // Drop opposite-side hooks before they can win a tie or consume recovery time.
+  // Use the played target after Mirror and Seated, not the original punch hand.
+  beats = beats.filter((beat) => {
+    if (beat.type !== `hook_${hand}` || !isPlainDataRecord(beat.spatialTarget)) return true;
+    const column = Number(beat.spatialTarget.targetCell) % 4;
+    return hand === "left" ? column < 2 : column >= 2;
+  });
   // Canonical tie-breaking is independent of input event order. Simultaneous
   // Boxing lineage joins one retained authored target, not concurrent hits.
   const ordered = beats.map((beat) => ({ beat, key: canonicalJson(beat), time: beatToTimelineMs(Number(beat.start)) }))
