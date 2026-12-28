@@ -1282,11 +1282,14 @@ async function verifyRuntimeAccessibility() {
         assert.equal(variant.modifierIds.includes(`one_handed_${hand}`), true, "mirror preserves the chosen physical controller's runtime modifier ID");
         assert.equal(variant.modifierIds.includes(`one_handed_${hand === "left" ? "right" : "left"}`), false, "mirror must never silently switch the selected controller");
         assert.equal(variant.modifierIds.includes("mirror"), modifierIds.includes("mirror"), "reflection remains explicitly bound in runtime identity");
-        assert.ok(beats.every((beat) => !["guard", "arc", "burst"].includes(beat.type)), "one hand drops guards and sustained Flow patterns");
+        assert.ok(beats.every((beat) => !["arc", "burst"].includes(beat.type)), "one hand drops sustained Flow patterns");
+        if (base.mode === "boxing") assert.equal(beats.filter((beat) => beat.type === "guard").length, 1, "one hand retains the separated guard");
         for (const beat of beats) {
           if (base.mode === "flow") {
             assert.equal(beat.hand, hand, "mirror must not reverse the final selected physical hand");
             if (modifierIds.includes("seated")) assert.equal(beat.placement % 4, hand === "left" ? 1 : 2);
+          } else if (beat.type === "guard") {
+            if (modifierIds.includes("seated")) assert.deepEqual([beat.guardTarget.leftCell, beat.guardTarget.rightCell], [5, 6]);
           } else {
             assert.ok(beat.type.endsWith(`_${hand}`), "punch side follows selected physical hand");
             if (modifierIds.includes("seated")) assert.equal(beat.spatialTarget.targetCell % 4, hand === "left" ? 1 : 2);

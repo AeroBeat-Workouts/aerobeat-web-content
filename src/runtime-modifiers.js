@@ -135,7 +135,7 @@ export function transformRuntimeBeats(beats, modifiers, beatToTimelineMs, contex
   if (seated || hand) {
     // Upper-body knee cues live outside beats; do not reinterpret old leg beats.
     beats = beats.filter((beat) => !/^(knee_|squat$|weave_|obstacle$|bomb$)/u.test(String(beat.type)));
-    if (hand) beats = beats.filter((beat) => !["guard", "arc", "burst"].includes(String(beat.type)));
+    if (hand) beats = beats.filter((beat) => !["arc", "burst"].includes(String(beat.type)));
     for (const beat of beats) {
       if (hand) {
         // Reassign the controller, not the authored target or swing.
@@ -143,7 +143,7 @@ export function transformRuntimeBeats(beats, modifiers, beatToTimelineMs, contex
         beat.type = String(beat.type).replace(/_(left|right)$/u, `_${hand}`);
       }
       if (seated) {
-        const mapCell = (/** @type {number} */ cell) => 4 + (hand ? (hand === "left" ? 1 : 2) : cell % 4 < 2 ? 1 : 2);
+        const mapCell = (/** @type {number} */ cell) => 4 + (hand && beat.type !== "guard" ? (hand === "left" ? 1 : 2) : cell % 4 < 2 ? 1 : 2);
         remapTargets(beat, mapCell);
       }
     }
