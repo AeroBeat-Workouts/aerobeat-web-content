@@ -15,15 +15,17 @@ const maximumWholeValues = 64;
  * @param {unknown} root @returns {Map<unknown, {values: number, characters: number}>}
  */
 function wholeObjects(root) {
-  const uses = new Map(), stack = [root];
-  for (const value of stack) {
-    if (value === null || typeof value !== "object") continue;
+  const uses = new Map(), found = root !== null && typeof root === "object" ? [root] : [];
+  for (const value of found) {
     const count = uses.get(value) ?? 0;
     uses.set(value, count + 1);
-    if (!count && !(value instanceof ArrayBuffer) && !ArrayBuffer.isView(value)) for (const key of Object.keys(value)) stack.push(value[key]);
+    if (!count && !(value instanceof ArrayBuffer) && !ArrayBuffer.isView(value)) for (const key of Object.keys(value)) {
+      const child = value[key];
+      if (child !== null && typeof child === "object") found.push(child);
+    }
   }
   const whole = new Map();
-  // Every object is first seen before its children, so reverse order sizes children first.
+  // A single-use object is found after its parent, so reverse order sizes it first. Shared ones are never whole.
   for (const value of [...uses.keys()].reverse()) {
     if (value instanceof ArrayBuffer || ArrayBuffer.isView(value) || uses.get(value) > 1) continue;
     let values = 1, characters = 0;

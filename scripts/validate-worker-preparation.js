@@ -155,12 +155,20 @@ try {
   {
     const shared = { cell: 3, tags: ["a", "b"] }, bytes = new Uint8Array([1, 2, 3, 4]);
     const graph = { beats: Array.from({ length: 300 }, (_, start) => ({ start, zero: -0, at: { lane: start % 4 } })), left: shared, right: [shared],
+      text: { note: "y".repeat(4090), more: "z".repeat(50) }, filler: Array.from({ length: 9000 }, (_, index) => index), late: { shared, view: bytes.subarray(1, 3) },
       view: bytes.subarray(1, 3), all: bytes, long: "x".repeat(9000), odd: JSON.parse('{"__proto__":{"kept":true}}'), empty: {}, none: [], gone: undefined };
     const receiver = createPreparedGraphReceiver(new AbortController().signal);
-    let sent = 0;
-    const reference = await sendPreparedGraph(graph, async (operations, transfers) => { sent += operations.length; await receiver.accept(structuredClone(operations, { transfer: transfers })); });
+    let sent = 0, parts = 0;
+    const reference = await sendPreparedGraph(graph, async (operations, transfers) => {
+      sent += operations.length; parts++;
+      for (const operation of operations) for (const item of operation) if (Array.isArray(item) && item[1] !== null && typeof item[1] === "object") assert.ok(JSON.stringify(item[1]).length < 4096, "long text never travels inside a whole object");
+      await receiver.accept(structuredClone(operations, { transfer: transfers })); });
     const copy = receiver.finish(structuredClone(reference));
-    assert.ok(sent < 400, `beats are not split into properties (${sent} operations)`);
+    assert.ok(parts > 2, "shared uses are in different messages");
+    assert.equal(copy.late.shared, copy.left, "a shared object stays one object across messages");
+    assert.equal(copy.late.view.buffer, copy.all.buffer);
+    assert.deepEqual(copy.text, graph.text);
+    assert.ok(sent < 9500, `beats are not split into properties (${sent} operations)`);
     assert.equal(copy.left, copy.right[0], "a shared object stays one object");
     assert.equal(copy.view.buffer, copy.all.buffer);
     assert.deepEqual([...copy.view], [2, 3]);
