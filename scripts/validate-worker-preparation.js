@@ -151,6 +151,26 @@ try {
   acks[2].resolve(); assert.deepEqual(await bounded(root), [true, 0]);
   checks++;
 
+  // Small single-use objects travel whole; shared objects, buffers and odd keys survive exactly.
+  {
+    const shared = { cell: 3, tags: ["a", "b"] }, bytes = new Uint8Array([1, 2, 3, 4]);
+    const graph = { beats: Array.from({ length: 300 }, (_, start) => ({ start, zero: -0, at: { lane: start % 4 } })), left: shared, right: [shared],
+      view: bytes.subarray(1, 3), all: bytes, long: "x".repeat(9000), odd: JSON.parse('{"__proto__":{"kept":true}}'), empty: {}, none: [], gone: undefined };
+    const receiver = createPreparedGraphReceiver(new AbortController().signal);
+    let sent = 0;
+    const reference = await sendPreparedGraph(graph, async (operations, transfers) => { sent += operations.length; await receiver.accept(structuredClone(operations, { transfer: transfers })); });
+    const copy = receiver.finish(structuredClone(reference));
+    assert.ok(sent < 400, `beats are not split into properties (${sent} operations)`);
+    assert.equal(copy.left, copy.right[0], "a shared object stays one object");
+    assert.equal(copy.view.buffer, copy.all.buffer);
+    assert.deepEqual([...copy.view], [2, 3]);
+    assert.ok(Object.hasOwn(copy.odd, "__proto__") && Object.getPrototypeOf(copy.odd) === Object.prototype);
+    assert.ok(Object.is(copy.beats[7].zero, -0));
+    assert.ok(Object.hasOwn(copy, "gone"));
+    assert.deepEqual([copy.beats, copy.left, copy.long, copy.empty, copy.none], [graph.beats, graph.left, graph.long, graph.empty, graph.none]);
+    checks++;
+  }
+
   // The actual Worker uses this clock around explicit waits only. A still
   // pending ACK does not erase active packing or defer the next32ms permission.
   let time = 0;
@@ -281,13 +301,29 @@ try {
   assert.ok(chunks.length > 1, "large normal preparation uses multiple bounded parts");
   for (const chunk of chunks) {
     assert.ok(chunk.operations.length > 0 && chunk.operations.length <= 4096, "bounded flat operation count");
-    const characters = chunk.operations.reduce((total, operation) => total + operation.reduce((sum, item) => sum +
-      (typeof item === "string" ? item.length : Array.isArray(item) && typeof item[1] === "string" ? item[1].length : 0), 0), 0);
-    assert.ok(characters <= 64 * 1024, "bounded UTF-16 metadata; audio backing stores transfer separately");
-    for (const operation of chunk.operations) for (const value of operation.slice(1)) {
-      assert.ok(value === null || typeof value !== "object" || value instanceof ArrayBuffer ||
-        (Array.isArray(value) && value.length === 2 && typeof value[0] === "boolean" && (value[1] === null || typeof value[1] !== "object")), "wire contains flat references, not nested package graphs");
+    // Small whole objects count every value and character they carry.
+    let values = 0, characters = 0;
+    const measure = value => {
+      let own = 1;
+      if (typeof value === "string") characters += value.length;
+      else if (value !== null && typeof value === "object" && !(value instanceof ArrayBuffer)) for (const [key, child] of Object.entries(value)) { if (!Array.isArray(value)) characters += key.length; own += measure(child); }
+      return own;
+    };
+    for (const operation of chunk.operations) {
+      values += 1;
+      for (const value of operation) {
+        const reference = Array.isArray(value);
+        if (reference) assert.ok(value.length === 2 && typeof value[0] === "boolean", "wire items are primitives, buffers or references");
+        else assert.ok(value === null || typeof value !== "object" || value instanceof ArrayBuffer, "wire items are primitives, buffers or references");
+        const inner = reference ? value[1] : value;
+        if (inner !== null && typeof inner === "object" && !(inner instanceof ArrayBuffer)) {
+          const size = measure(inner); values += size;
+          assert.ok(size <= 64, "only small objects travel whole, never package graphs");
+        } else if (typeof inner === "string") characters += inner.length;
+      }
     }
+    assert.ok(values <= 4096, "bounded values per part");
+    assert.ok(characters <= 64 * 1024, "bounded UTF-16 metadata; audio backing stores transfer separately");
     assert.ok(transport.sent.some(message => message.kind === "result-chunk-result" && message.id === chunk.id && message.ok));
   }
   const final = transport.received.find(message => message.kind === "result" && message.ok);

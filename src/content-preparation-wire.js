@@ -2,14 +2,45 @@
 import { createValidationScheduler } from "./runtime-data.js";
 
 // Private graph transport, not an admission format. Only normally validated,
-// SDK-owned output enters here. Every native message has a flat bounded graph.
+// SDK-owned output enters here. Every native message has a bounded graph. Small
+// objects used once travel whole: one array per property made several times the
+// song's size in garbage on the playing thread. Shared objects stay references.
 // At most 64Ki UTF-16 metadata code units (~128KiB), plus fixed flat fields.
 const maximumOperations = 4096, maximumCharacters = 64 * 1024, stringPartLength = 4096;
+const maximumWholeValues = 64;
 /** @typedef {[boolean, unknown]} Reference */
 /** @typedef {unknown[]} Operation */
 
-/** @param {unknown} root @returns {Generator<Operation, Reference, unknown>} */
-function* graphOperations(root) {
+/** Plain objects small enough to send whole, used once throughout, with their size.
+ * @param {unknown} root @returns {Map<unknown, {values: number, characters: number}>}
+ */
+function wholeObjects(root) {
+  const uses = new Map(), stack = [root];
+  for (const value of stack) {
+    if (value === null || typeof value !== "object") continue;
+    const count = uses.get(value) ?? 0;
+    uses.set(value, count + 1);
+    if (!count && !(value instanceof ArrayBuffer) && !ArrayBuffer.isView(value)) for (const key of Object.keys(value)) stack.push(value[key]);
+  }
+  const whole = new Map();
+  // Every object is first seen before its children, so reverse order sizes children first.
+  for (const value of [...uses.keys()].reverse()) {
+    if (value instanceof ArrayBuffer || ArrayBuffer.isView(value) || uses.get(value) > 1) continue;
+    let values = 1, characters = 0;
+    for (const key of Object.keys(value)) {
+      const child = value[key], nested = child !== null && typeof child === "object";
+      const size = nested ? whole.get(child) : undefined;
+      values += nested ? size?.values ?? Infinity : 1;
+      characters += key.length + (typeof child === "string" ? child.length : size?.characters ?? 0);
+      if (values > maximumWholeValues || characters > stringPartLength) break;
+    }
+    if (values <= maximumWholeValues && characters <= stringPartLength) whole.set(value, { values, characters });
+  }
+  return whole;
+}
+
+/** @param {unknown} root @param {ReturnType<typeof wholeObjects>} whole @returns {Generator<Operation, Reference, unknown>} */
+function* graphOperations(root, whole) {
   const ids = new Map(), queue = [], buffers = [];
   let nextId = 0;
   /** @param {unknown} value @returns {Generator<Operation, Reference, unknown>} */
@@ -20,7 +51,7 @@ function* graphOperations(root) {
       yield ["string", id];
       return [true, id];
     }
-    if (value === null || typeof value !== "object") return [false, value];
+    if (value === null || typeof value !== "object" || whole.has(value)) return [false, value];
     if (ids.has(value)) return [true, ids.get(value)];
     const id = nextId++;
     ids.set(value, id);
@@ -74,18 +105,18 @@ export function createPreparationWorkClock(now = () => performance.now()) {
  * @param {{beforeSend?: () => Promise<void> | void, waitForAcknowledgement?: (pending: Promise<void>) => Promise<void>}} [options]
  */
 export async function sendPreparedGraph(value, send, options = {}) {
-  const steps = graphOperations(value);
+  const whole = wholeObjects(value), steps = graphOperations(value, whole);
   /** @type {Promise<void>[]} */
   const pending = [];
   const wait = options.waitForAcknowledgement ?? (accepted => accepted);
-  let operations = [], transfers = [], characters = 0;
+  let operations = [], transfers = [], characters = 0, values = 0;
   async function flush() {
     await options.beforeSend?.();
     const accepted = send(operations, transfers);
     // Observe a later rejection even while the producer awaits the older ACK.
     void accepted.catch(() => {});
     pending.push(accepted);
-    operations = []; transfers = []; characters = 0;
+    operations = []; transfers = []; characters = 0; values = 0;
     if (pending.length === 2) await wait(pending.shift());
   }
   let step = steps.next();
@@ -93,11 +124,16 @@ export async function sendPreparedGraph(value, send, options = {}) {
     const operation = step.value;
     // Only string leaves contribute variable-sized metadata. Buffers transfer
     // without copying; views travel as dimensions, never cloned backing stores.
-    const size = operation.reduce((sum, item) => sum + (typeof item === "string" ? item.length : Array.isArray(item) && typeof item[1] === "string" ? item[1].length : 0), 0);
-    if (operations.length && (operations.length >= maximumOperations || characters + size > maximumCharacters || operation[0] === "buffer")) {
+    let size = 0, count = 1;
+    for (const item of operation) {
+      const inner = Array.isArray(item) ? item[1] : item, object = whole.get(inner);
+      if (typeof inner === "string") size += inner.length;
+      else if (object) { size += object.characters; count += object.values; }
+    }
+    if (operations.length && (values + count > maximumOperations || characters + size > maximumCharacters || operation[0] === "buffer")) {
       await flush();
     }
-    operations.push(operation); characters += size;
+    operations.push(operation); characters += size; values += count;
     if (operation[0] === "buffer") {
       transfers.push(operation[2]);
       await flush();
