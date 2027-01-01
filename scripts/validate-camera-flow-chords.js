@@ -16,6 +16,15 @@ assert.deepEqual(transformRuntimeBeats(structuredClone(stacked), ["mirror"], und
   note(252.86672, 8, "right", 2), note(252.86672, 4, "left", 2)
 ], "mirror once without collapsing the reflected hands");
 
+// 14702 Expert Flow: the opposite diagonals at the two corners need both hands.
+for (const start of [172.99905, 188.99905]) {
+  const corners = [note(start, 11, "left", 7), note(start, 3, "right", 5)];
+  assert.deepEqual(transformRuntimeBeats(structuredClone(corners), [], undefined, camera), corners, `separate diagonal cuts at ${start}`);
+  assert.deepEqual(transformRuntimeBeats(structuredClone(corners), ["mirror"], undefined, camera), [
+    note(start, 8, "right", 6), note(start, 0, "left", 4)
+  ], `separate reflected diagonal cuts at ${start}`);
+}
+
 const vertical = [note(1, 0, "right", 1), note(1, 5, "left", 1)];
 assert.deepEqual(transformRuntimeBeats(structuredClone(vertical), [], undefined, camera), vertical, "vertical cuts cannot cover different columns");
 

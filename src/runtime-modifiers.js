@@ -74,6 +74,8 @@ function swingLine(note) {
   const cell = Number(note.placement);
   if (note.direction === 2 || note.direction === 3) return { axis: "row", index: Math.floor(cell / 4) };
   if (note.direction === 0 || note.direction === 1) return { axis: "column", index: cell % 4 };
+  // A diagonal cannot continue through a second row in the same column.
+  if ([4, 5, 6, 7].includes(Number(note.direction))) return { axis: `diagonal-${cell % 4}`, index: Math.floor(cell / 4) };
   return null;
 }
 
