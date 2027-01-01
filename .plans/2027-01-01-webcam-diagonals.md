@@ -1,5 +1,7 @@
 # Keep simultaneous webcam notes playable in one swing per hand
 
+Jan 1, 4:27 PM ET: Joint staged Game 1c969086f pins Content b5c8532. Independent reviewer 77af47ba checked the real staged runtime results. Both phone and desktop split all five synthetic Expert pairs in normal and Mirror where 2da200ec8 combined them. Compare .review/exp01/exp01qa5/before/sweeps and exp01qa6/after/sweeps. This checks resolved notes, not song playback. Generator work 0qayo remains separate. Await install GO; no Live.
+
 Jan 1, 3:17 PM ET: bb75 expanded t40nt.2 to Cool Kids, Expert Flow, both hands and Mirror. Stage with mpop7, not after. Metadata-only Backend3 pull approved; do not delay staging for the sample. Game 8b971da65 is an interim pin only.
 
 Problem: webcam can give one hand incompatible cuts on one beat.
