@@ -25,6 +25,27 @@ for (const start of [172.99905, 188.99905]) {
   ], `separate reflected diagonal cuts at ${start}`);
 }
 
+// 1271d Cool Kids (Echosmith), Expert Flow, both occurrences.
+for (const start of [53.645, 181.645]) {
+  const coolKids = [note(start, 9, "left", 1), note(start, 4, "right", 2)];
+  assert.deepEqual(transformRuntimeBeats(structuredClone(coolKids), [], undefined, camera), coolKids, "Cool Kids left and down need separate hands");
+  assert.deepEqual(transformRuntimeBeats(structuredClone(coolKids), ["mirror"], undefined, camera), [
+    note(start, 10, "right", 1), note(start, 7, "left", 3)
+  ], "Cool Kids mirrored right and down need separate hands");
+}
+
+const any = (start, placement, hand) => ({ start, placement, hand, type: "note", requiresDirection: false, angleOffset: 0 });
+const incompatible = [
+  note(6, 4, "right", 2), note(6, 5, "left", 3),
+  note(7, 3, "left", 6), note(7, 5, "right", 6),
+  note(8, 0, "right", 1), any(8, 5, "left"),
+  any(9, 3, "left"), any(9, 5, "right"), any(9, 9, "right"),
+  note(204.99905, 10, "left", 1), note(204.99905, 4, "right", 2)
+];
+assert.deepEqual(transformRuntimeBeats(structuredClone(incompatible), [], undefined, camera), incompatible, "no reversals, parallel diagonals, off-line dots or mixed cuts");
+const diagonal = [note(10, 0, "right", 7), any(10, 5, "left"), note(10, 10, "left", 7)];
+assert.deepEqual(transformRuntimeBeats(structuredClone(diagonal), [], undefined, camera), diagonal.map(n => ({ ...n, hand: "left" })), "a diagonal through all three centers is playable");
+
 const vertical = [note(1, 0, "right", 1), note(1, 5, "left", 1)];
 assert.deepEqual(transformRuntimeBeats(structuredClone(vertical), [], undefined, camera), vertical, "vertical cuts cannot cover different columns");
 

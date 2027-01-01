@@ -68,15 +68,22 @@ export function retainOneHandedTimedEvents(resolvedEvents, modifierIds) {
 
 /** @typedef {Record<string, unknown>} Beat */
 
-/** @param {Beat} note */
-function swingLine(note) {
-  if (!note.requiresDirection) return null;
-  const cell = Number(note.placement);
-  if (note.direction === 2 || note.direction === 3) return { axis: "row", index: Math.floor(cell / 4) };
-  if (note.direction === 0 || note.direction === 1) return { axis: "column", index: cell % 4 };
-  // A diagonal cannot continue through a second row in the same column.
-  if ([4, 5, 6, 7].includes(Number(note.direction))) return { axis: `diagonal-${cell % 4}`, index: Math.floor(cell / 4) };
-  return null;
+// Grid rows increase downwards. Dots constrain the path but not its direction.
+const CUT_STEPS = [[0, -1], [0, 1], [-1, 0], [1, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]];
+
+/** @param {Beat[]} notes */
+function oneSwing(notes) {
+  if (notes.length < 2) return true;
+  const first = Number(notes[0].placement);
+  const arrow = notes.find(note => note.requiresDirection);
+  const next = Number(notes.find(note => note.placement !== first)?.placement ?? first);
+  const [dx, dy] = arrow ? CUT_STEPS[Number(arrow.direction)] :
+    [next % 4 - first % 4, Math.floor(next / 4) - Math.floor(first / 4)];
+  return notes.every(note => {
+    if (note.requiresDirection && note.direction !== arrow?.direction) return false;
+    const cell = Number(note.placement);
+    return (cell % 4 - first % 4) * dy === (Math.floor(cell / 4) - Math.floor(first / 4)) * dx;
+  });
 }
 
 /** @param {Beat[]} beats @param {ReadonlySet<Beat>} [exempt] */
@@ -94,19 +101,19 @@ function applyCameraHands(beats, exempt) {
     const moves = new Set(chord.filter(note => !exempt?.has(note) &&
       ((note.hand === "left" && Number(note.placement) % 4 === 3) ||
        (note.hand === "right" && Number(note.placement) % 4 === 0))));
-    // Swaps are safe. Only a stationary opposite hand can block a move.
-    // In larger chords a blocked note can itself block another move.
-    const fixed = chord.filter(note => !moves.has(note));
-    for (const other of fixed) {
-      const line = swingLine(other);
-      if (!line) continue;
-      for (const note of moves) {
-        const target = swingLine(note);
-        if (note.hand !== other.hand && target && target.axis === line.axis && target.index !== line.index) {
-          moves.delete(note);
-          fixed.push(note);
+    // Evaluate simultaneous swaps together. A veto leaves notes on their
+    // original hand, so the other half of a swap may now need a veto too.
+    if (chord.length > 1 && moves.size) {
+      let prior;
+      do {
+        prior = moves.size;
+        for (const hand of ["left", "right"]) {
+          const incoming = [...moves].filter(note => note.hand !== hand);
+          if (!incoming.length) continue;
+          const staying = chord.filter(note => note.hand === hand && !moves.has(note));
+          if (!oneSwing(staying.concat(incoming))) for (const note of incoming) moves.delete(note);
         }
-      }
+      } while (moves.size !== prior);
     }
     for (const note of moves) {
       note.hand = note.hand === "left" ? "right" : "left";
